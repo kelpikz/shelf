@@ -35,7 +35,7 @@ func main() {
 	github := auth.NewGitHub(cfg.GitHubClientID, cfg.GitHubClientSecret, cfg.AdminURL+"/auth/github/callback")
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.BindAddr, cfg.Port),
-		Handler:           server.New(cfg, github, auth.NewSessions(db), auth.NewCLI(db), allSites),
+		Handler:           server.New(cfg, github, auth.NewSessions(db), auth.NewCLI(db), allSites, auth.NewOAuth(db)),
 		ReadHeaderTimeout: 10 * time.Second,
 		// The uploads will need more time. Give it to the upload handler
 		// with http.ResponseController, not here.
