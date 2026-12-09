@@ -612,3 +612,239 @@ fn client_advertises_accept_encoding_and_decompresses_responses() {
     assert!(result.status.success(), "{}", output(&result));
     assert!(String::from_utf8_lossy(&result.stdout).contains("demo"));
 }
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn reply_with_headers(status: u16, extra_headers: &str, body: &str) -> Option<String> {
+    Some(format!(
+        "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ))
+}
+
+#[test]
+fn delta_capable_server_receives_delta_upload_and_opt_in_header() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("css")).unwrap();
+    std::fs::create_dir(dir.path().join("img")).unwrap();
+    std::fs::write(dir.path().join("index.html"), "<h1>v2</h1>").unwrap();
+    std::fs::write(dir.path().join("css").join("site.css"), "h1{color:green}").unwrap();
+    std::fs::write(dir.path().join("img").join("photo.png"), "png-bytes").unwrap();
+
+    let mut folder = site("public", false);
+    folder["kind"] = json!("folder");
+    folder["file"] = json!("");
+    folder["url"] = json!("https://files.example.com/demo/");
+
+    let check_body = json!({
+        "taken": true,
+        "site": folder,
+        "version": "demo-v1",
+        "files": {
+            "index.html": sha256_hex(b"<h1>v1</h1>"),
+            "css/site.css": sha256_hex(b"h1{color:green}"),
+            "img/photo.png": sha256_hex(b"png-bytes"),
+        }
+    })
+    .to_string();
+
+    let server = Server::new(vec![
+        reply_with_headers(
+            200,
+            "X-Shelf-Upload-Encodings: delta+zstd,zstd,gzip\r\n",
+            &check_body,
+        ),
+        reply(200, &folder.to_string()),
+    ]);
+    let result = server.run(dir.path(), &["--yes"]);
+    assert!(result.status.success(), "{}", output(&result));
+
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].line, "GET /api/v1/sites/demo HTTP/1.1\r\n");
+    assert!(
+        requests[0]
+            .headers
+            .contains("x-shelf-include-manifest: 1\r\n"),
+        "missing opt-in manifest header: {}",
+        requests[0].headers
+    );
+    assert_eq!(
+        requests[1].line,
+        "PUT /api/v1/sites/demo?kind=folder HTTP/1.1\r\n"
+    );
+    assert!(
+        requests[1]
+            .headers
+            .contains("content-type: application/vnd.shelf.delta+zstd\r\n"),
+        "headers: {}",
+        requests[1].headers
+    );
+
+    let mut archive =
+        tar::Archive::new(zstd::stream::read::Decoder::new(&requests[1].body[..]).unwrap());
+    let mut got = Vec::new();
+    for entry in archive.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let name = String::from_utf8(entry.path_bytes().into_owned()).unwrap();
+        let mut data = String::new();
+        entry.read_to_string(&mut data).unwrap();
+        got.push((name, data));
+    }
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].0, ".shelf-delta.json");
+    let manifest: serde_json::Value = serde_json::from_str(&got[0].1).unwrap();
+    assert_eq!(manifest["base_version"], "demo-v1");
+    assert_eq!(
+        manifest["reuse"]["css/site.css"],
+        sha256_hex(b"h1{color:green}")
+    );
+    assert_eq!(manifest["reuse"]["img/photo.png"], sha256_hex(b"png-bytes"));
+    assert_eq!(
+        got[1],
+        ("index.html".to_string(), "<h1>v2</h1>".to_string())
+    );
+}
+
+#[test]
+fn delta_base_mismatch_falls_back_once_to_full_zstd_upload() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<h1>v2</h1>").unwrap();
+    std::fs::write(dir.path().join("style.css"), "body{margin:0}").unwrap();
+
+    let mut folder = site("private", false);
+    folder["kind"] = json!("folder");
+    folder["file"] = json!("");
+    folder["url"] = json!("https://files.example.com/demo/");
+
+    let check_body = json!({
+        "taken": true,
+        "site": folder,
+        "version": "demo-v1",
+        "files": {
+            "index.html": sha256_hex(b"<h1>v1</h1>"),
+            "style.css": sha256_hex(b"body{margin:0}"),
+        }
+    })
+    .to_string();
+
+    let server = Server::new(vec![
+        reply_with_headers(
+            200,
+            "X-Shelf-Upload-Encodings: delta+zstd,zstd,gzip\r\n",
+            &check_body,
+        ),
+        reply(
+            409,
+            r#"{"error":{"code":"base_mismatch","message":"The Site changed before this delta upload."}}"#,
+        ),
+        reply(200, &folder.to_string()),
+    ]);
+    let result = server.run(dir.path(), &["--yes"]);
+    assert!(result.status.success(), "{}", output(&result));
+
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[1]
+            .headers
+            .contains("content-type: application/vnd.shelf.delta+zstd\r\n")
+    );
+    assert!(
+        requests[2]
+            .headers
+            .contains("content-type: application/zstd\r\n")
+    );
+
+    let mut archive =
+        tar::Archive::new(zstd::stream::read::Decoder::new(&requests[2].body[..]).unwrap());
+    let mut names = Vec::new();
+    for entry in archive.entries().unwrap() {
+        let entry = entry.unwrap();
+        names.push(String::from_utf8(entry.path_bytes().into_owned()).unwrap());
+    }
+    assert_eq!(names, ["style.css", "index.html"]);
+}
+
+#[test]
+fn delta_upload_never_retries_on_unknown_errors_and_delete_omits_manifest_header() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<h1>v2</h1>").unwrap();
+    std::fs::write(dir.path().join("style.css"), "body{margin:0}").unwrap();
+
+    let mut folder = site("private", false);
+    folder["kind"] = json!("folder");
+    folder["file"] = json!("");
+    folder["url"] = json!("https://files.example.com/demo/");
+
+    let check_body = json!({
+        "taken": true,
+        "site": folder,
+        "version": "demo-v1",
+        "files": {
+            "index.html": sha256_hex(b"<h1>v1</h1>"),
+            "style.css": sha256_hex(b"body{margin:0}"),
+        }
+    })
+    .to_string();
+
+    for failure in [
+        reply(
+            500,
+            r#"{"error":{"code":"server_error","message":"Something went wrong."}}"#,
+        ),
+        reply(
+            408,
+            r#"{"error":{"code":"upload_timeout","message":"Timed out."}}"#,
+        ),
+        None,
+    ] {
+        let server = Server::new(vec![
+            reply_with_headers(
+                200,
+                "X-Shelf-Upload-Encodings: delta+zstd,zstd,gzip\r\n",
+                &check_body,
+            ),
+            failure,
+        ]);
+        let result = server.run(dir.path(), &["--yes"]);
+        assert!(!result.status.success());
+        assert!(
+            output(&result).contains("may already have changed"),
+            "{}",
+            output(&result)
+        );
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
+    }
+
+    // shelf delete must NOT send X-Shelf-Include-Manifest.
+    let server = Server::new(vec![
+        reply(
+            200,
+            &json!({"taken": true, "site": site("private", false)}).to_string(),
+        ),
+        reply(204, ""),
+    ]);
+    let mut child = server
+        .command()
+        .args(["delete", "demo"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"demo\n").unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{}", output(&result));
+    let requests = server.requests.lock().unwrap();
+    assert!(!requests[0].headers.contains("x-shelf-include-manifest"));
+}

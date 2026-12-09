@@ -23,7 +23,7 @@ pub fn run(server: &str, source: &Path, path: &str, yes: bool, allow_secrets: bo
         return Ok(());
     }
     let client = Client::new(server)?;
-    let status = client.check_path(&key, path)?;
+    let status = client.check_path_for_upload(&key, path)?;
     if let Some(site) = status.site {
         ui::detail(format_args!(
             "Site {} is {}. Archived: {}.",
@@ -44,13 +44,11 @@ pub fn run(server: &str, source: &Path, path: &str, yes: bool, allow_secrets: bo
             return Ok(());
         }
     }
-    let format = if status.supports_zstd {
+    let full_format = if status.supports_zstd {
         pack::Format::Zstd
     } else {
         pack::Format::Gzip
     };
-    ui::dim("Packing...");
-    let archive = pack::pack_as(&up, format)?;
     let kind = match up.kind {
         checks::Kind::File => SiteKind::File,
         checks::Kind::Folder => SiteKind::Folder,
@@ -59,14 +57,56 @@ pub fn run(server: &str, source: &Path, path: &str, yes: bool, allow_secrets: bo
         1 => "1 file".to_owned(),
         n => format!("{n} files"),
     };
-    ui::detail(format_args!(
-        "{files}, {} ({} packed).",
-        size(up.bytes),
-        size(archive.len() as u64)
-    ));
-    drop(up);
-    ui::dim("Sending the archive and waiting for the server...");
-    let site = client.upload(&key, path, kind, format, archive)?;
+    ui::dim("Packing...");
+    let delta = if status.supports_delta {
+        match (
+            status.base_version.as_deref(),
+            status.existing_files.as_ref(),
+        ) {
+            (Some(base_version), Some(existing_files)) => {
+                pack::pack_delta_zstd(&up, base_version, existing_files)?
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let site = if let Some((delta_archive, reused)) = delta {
+        ui::detail(format_args!(
+            "{files}, {} ({} packed, {reused} reused).",
+            size(up.bytes),
+            size(delta_archive.len() as u64)
+        ));
+        ui::dim("Sending the archive and waiting for the server...");
+        match client.upload(&key, path, kind, pack::Format::DeltaZstd, delta_archive) {
+            Ok(site) => {
+                drop(up);
+                site
+            }
+            Err(err) if crate::client::is_base_mismatch(&err) => {
+                ui::dim("Site changed during upload. Sending a full archive...");
+                let archive = pack::pack_as(&up, full_format)?;
+                ui::detail(format_args!(
+                    "{files}, {} ({} packed).",
+                    size(up.bytes),
+                    size(archive.len() as u64)
+                ));
+                drop(up);
+                client.upload(&key, path, kind, full_format, archive)?
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        let archive = pack::pack_as(&up, full_format)?;
+        ui::detail(format_args!(
+            "{files}, {} ({} packed).",
+            size(up.bytes),
+            size(archive.len() as u64)
+        ));
+        drop(up);
+        ui::dim("Sending the archive and waiting for the server...");
+        client.upload(&key, path, kind, full_format, archive)?
+    };
     ui::ok(format_args!("Uploaded {}", site.url.escape_debug()));
     ui::detail(format_args!(
         "Visibility: {}. Archived: {}.",

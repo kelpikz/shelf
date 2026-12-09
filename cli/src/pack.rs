@@ -1,17 +1,25 @@
 //! Packs the files of an upload into one .tar.zst or .tar.gz archive, the body
 //! of the upload request.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::io::Write;
 
 use anyhow::{Context, Result, bail};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tar::{Builder, EntryType, Header};
 
 use crate::checks::Upload;
 
 /// The server's limit for the compressed archive (server/internal/sites).
 pub const MAX_UPLOAD: usize = 10 << 20;
+
+/// Tar entry name and server size cap for the delta reuse manifest.
+const DELTA_MANIFEST_NAME: &str = ".shelf-delta.json";
+const MAX_DELTA_MANIFEST: usize = 2 << 20;
 
 /// Window bounds for zstd compression. The server enforces a max window of 8 MiB (2^23).
 const ZSTD_MIN_WINDOW_LOG: u32 = 10;
@@ -21,6 +29,7 @@ const ZSTD_MAX_WINDOW_LOG: u32 = 23;
 pub enum Format {
     Gzip,
     Zstd,
+    DeltaZstd,
 }
 
 impl Format {
@@ -28,6 +37,7 @@ impl Format {
         match self {
             Self::Gzip => "application/gzip",
             Self::Zstd => "application/zstd",
+            Self::DeltaZstd => "application/vnd.shelf.delta+zstd",
         }
     }
 }
@@ -97,22 +107,39 @@ fn is_incompressible(ext: &str) -> bool {
 
 /// Groups compressible files by lowercase extension and moves already-compressed
 /// files to the end so text files sit adjacent in the sliding compression window.
-fn ordered_entries(up: &Upload) -> Vec<(&str, &[u8])> {
-    let mut entries: Vec<_> = up
-        .files
-        .iter()
-        .zip(&up.data)
+fn sort_entries<'a>(entries: Vec<(&'a str, &'a [u8])>) -> Vec<(&'a str, &'a [u8])> {
+    let mut keyed: Vec<_> = entries
+        .into_iter()
         .map(|(name, data)| {
             let ext = extension(name);
             let incompressible = is_incompressible(&ext);
-            (incompressible, ext, name.as_str(), data.as_slice())
+            (incompressible, ext, name, data)
         })
         .collect();
-    entries.sort_by(|a, b| (a.0, &a.1, a.2).cmp(&(b.0, &b.1, b.2)));
-    entries
+    keyed.sort_by(|a, b| (a.0, &a.1, a.2).cmp(&(b.0, &b.1, b.2)));
+    keyed
         .into_iter()
         .map(|(_, _, name, data)| (name, data))
         .collect()
+}
+
+fn ordered_entries(up: &Upload) -> Vec<(&str, &[u8])> {
+    sort_entries(
+        up.files
+            .iter()
+            .zip(&up.data)
+            .map(|(name, data)| (name.as_str(), data.as_slice()))
+            .collect(),
+    )
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 fn zstd_level(bytes: u64) -> i32 {
@@ -125,12 +152,102 @@ fn zstd_level(bytes: u64) -> i32 {
     }
 }
 
-fn zstd_window_log(up: &Upload) -> u32 {
-    let estimated = up
-        .bytes
-        .saturating_add((up.files.len() as u64 + 2).saturating_mul(1024));
+fn zstd_window_log_for(bytes: u64, entry_count: usize) -> u32 {
+    let estimated = bytes.saturating_add((entry_count as u64 + 2).saturating_mul(1024));
     let log = 64 - estimated.saturating_sub(1).leading_zeros();
     log.clamp(ZSTD_MIN_WINDOW_LOG, ZSTD_MAX_WINDOW_LOG)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn zstd_window_log(up: &Upload) -> u32 {
+    zstd_window_log_for(up.bytes, up.files.len())
+}
+
+#[derive(Serialize)]
+struct DeltaManifest<'a> {
+    base_version: &'a str,
+    reuse: BTreeMap<&'a str, String>,
+}
+
+/// Packs a content-addressed delta .tar.zst archive reusing files whose SHA-256
+/// digest already exists on the server. Returns Ok(None) when nothing can be
+/// reused or the manifest exceeds the server's limit, so the caller sends a
+/// full archive instead.
+pub fn pack_delta_zstd(
+    up: &Upload,
+    base_version: &str,
+    existing_hashes: &HashMap<String, String>,
+) -> Result<Option<(Vec<u8>, usize)>> {
+    pack_delta_zstd_with(up, base_version, existing_hashes, MAX_UPLOAD)
+}
+
+fn pack_delta_zstd_with(
+    up: &Upload,
+    base_version: &str,
+    existing_hashes: &HashMap<String, String>,
+    max: usize,
+) -> Result<Option<(Vec<u8>, usize)>> {
+    if base_version.is_empty() || existing_hashes.is_empty() {
+        return Ok(None);
+    }
+    let available: HashSet<&str> = existing_hashes.values().map(String::as_str).collect();
+    let mut reuse: BTreeMap<&str, String> = BTreeMap::new();
+    let mut changed: Vec<(&str, &[u8])> = Vec::new();
+    for (name, data) in up.files.iter().zip(&up.data) {
+        let hash = sha256_hex(data);
+        if available.contains(hash.as_str()) {
+            reuse.insert(name.as_str(), hash);
+        } else {
+            changed.push((name.as_str(), data.as_slice()));
+        }
+    }
+    if reuse.is_empty() {
+        return Ok(None);
+    }
+    let reused_count = reuse.len();
+    let manifest = serde_json::to_vec(&DeltaManifest {
+        base_version,
+        reuse,
+    })
+    .context("Cannot build the delta manifest.")?;
+    if manifest.len() > MAX_DELTA_MANIFEST {
+        return Ok(None);
+    }
+    let changed = sort_entries(changed);
+    let payload_bytes = changed
+        .iter()
+        .fold(manifest.len() as u64, |acc, (_, data)| {
+            acc.saturating_add(data.len() as u64)
+        });
+    let mut entries = Vec::with_capacity(changed.len() + 1);
+    entries.push((DELTA_MANIFEST_NAME, manifest.as_slice()));
+    entries.extend(changed);
+    let archive = pack_zstd_entries(&entries, payload_bytes, max)?;
+    Ok(Some((archive, reused_count)))
+}
+
+fn pack_zstd_entries(entries: &[(&str, &[u8])], payload_bytes: u64, max: usize) -> Result<Vec<u8>> {
+    let too_large = || {
+        format!(
+            "The upload is more than {} MB after compression.",
+            max >> 20
+        )
+    };
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), zstd_level(payload_bytes))
+        .context("Cannot start zstd compression.")?;
+    encoder
+        .window_log(zstd_window_log_for(payload_bytes, entries.len()))
+        .context("Cannot set zstd window size.")?;
+    encoder
+        .include_checksum(true)
+        .context("Cannot enable zstd checksum.")?;
+    let mut tar = Builder::new(encoder);
+    append_entries(&mut tar, entries, max, |w| w.get_ref().len(), &too_large)?;
+    let out = tar.into_inner()?.finish()?;
+    if out.len() > max {
+        bail!(too_large());
+    }
+    Ok(out)
 }
 
 fn append_entries<W: Write>(
@@ -171,19 +288,8 @@ fn pack_with(up: &Upload, format: Format, max: usize) -> Result<Vec<u8>> {
             append_entries(&mut tar, &entries, max, |w| w.get_ref().len(), &too_large)?;
             tar.into_inner()?.finish()?
         }
-        Format::Zstd => {
-            let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), zstd_level(up.bytes))
-                .context("Cannot start zstd compression.")?;
-            encoder
-                .window_log(zstd_window_log(up))
-                .context("Cannot set zstd window size.")?;
-            encoder
-                .include_checksum(true)
-                .context("Cannot enable zstd checksum.")?;
-            let mut tar = Builder::new(encoder);
-            append_entries(&mut tar, &entries, max, |w| w.get_ref().len(), &too_large)?;
-            tar.into_inner()?.finish()?
-        }
+        Format::Zstd => return pack_zstd_entries(&entries, up.bytes, max),
+        Format::DeltaZstd => bail!("Use pack_delta_zstd for delta uploads."),
     };
     if out.len() > max {
         bail!(too_large());
@@ -423,5 +529,83 @@ mod tests {
         );
         assert!(sorted_zst.len() < baseline_gz.len());
         assert!(sorted_zst.len() < sorted_gz.len());
+    }
+
+    #[test]
+    fn pack_delta_zstd_skips_unchanged_and_reuses_renamed_files() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("assets")).unwrap();
+        fs::create_dir(dir.path().join("img")).unwrap();
+        fs::write(dir.path().join("index.html"), "<h1>v2</h1>").unwrap();
+        fs::write(
+            dir.path().join("assets").join("renamed.css"),
+            "body{color:navy}",
+        )
+        .unwrap();
+        fs::write(dir.path().join("img").join("photo.png"), vec![0x42u8; 4096]).unwrap();
+
+        let up = checks::check(dir.path(), false).unwrap();
+        let existing = HashMap::from([
+            ("index.html".to_string(), sha256_hex(b"<h1>v1</h1>")),
+            ("css/old.css".to_string(), sha256_hex(b"body{color:navy}")),
+            ("img/photo.png".to_string(), sha256_hex(&vec![0x42u8; 4096])),
+        ]);
+
+        let (delta, reused) = pack_delta_zstd(&up, "demo-v1", &existing)
+            .unwrap()
+            .expect("expected delta archive");
+        assert_eq!(reused, 2);
+
+        let mut archive = tar::Archive::new(zstd::stream::read::Decoder::new(&delta[..]).unwrap());
+        let mut entries = Vec::new();
+        for entry in archive.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let name = String::from_utf8(entry.path_bytes().into_owned()).unwrap();
+            let mut body = String::new();
+            entry.read_to_string(&mut body).unwrap();
+            entries.push((name, body));
+        }
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, DELTA_MANIFEST_NAME);
+        let manifest: serde_json::Value = serde_json::from_str(&entries[0].1).unwrap();
+        assert_eq!(manifest["base_version"], "demo-v1");
+        assert_eq!(
+            manifest["reuse"]["assets/renamed.css"],
+            sha256_hex(b"body{color:navy}")
+        );
+        assert_eq!(
+            manifest["reuse"]["img/photo.png"],
+            sha256_hex(&vec![0x42u8; 4096])
+        );
+        assert_eq!(
+            entries[1],
+            ("index.html".to_string(), "<h1>v2</h1>".to_string())
+        );
+    }
+
+    #[test]
+    fn pack_delta_zstd_returns_none_when_nothing_reusable() {
+        let dir = site();
+        let up = checks::check(dir.path(), false).unwrap();
+        let existing = HashMap::from([("other.txt".to_string(), sha256_hex(b"unrelated"))]);
+        assert!(
+            pack_delta_zstd(&up, "demo-v1", &existing)
+                .unwrap()
+                .is_none()
+        );
+        assert!(pack_delta_zstd(&up, "", &existing).unwrap().is_none());
+        assert!(
+            pack_delta_zstd(&up, "demo-v1", &HashMap::new())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn pack_delta_zstd_stops_over_the_limit() {
+        let dir = site();
+        let up = checks::check(dir.path(), false).unwrap();
+        let existing = HashMap::from([("css/site.css".to_string(), sha256_hex(b"body {}"))]);
+        assert!(pack_delta_zstd_with(&up, "demo-v1", &existing, 10).is_err());
     }
 }

@@ -20,10 +20,12 @@ func (a *API) readUploadRequest(w http.ResponseWriter, r *http.Request) (sites.K
 			format = sites.ArchiveGzip
 		case "application/zstd":
 			format = sites.ArchiveZstd
+		case "application/vnd.shelf.delta+zstd":
+			format = sites.ArchiveDeltaZstd
 		}
 	}
 	if format == "" {
-		writeError(w, http.StatusUnsupportedMediaType, "bad_request", "Send a .tar.zst or .tar.gz with Content-Type: application/zstd or application/gzip.")
+		writeError(w, http.StatusUnsupportedMediaType, "bad_request", "Send a .tar.zst, delta .tar.zst, or .tar.gz with Content-Type: application/zstd, application/vnd.shelf.delta+zstd, or application/gzip.")
 		return "", "", false
 	}
 	if r.Header.Get("Content-Encoding") != "" {

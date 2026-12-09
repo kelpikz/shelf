@@ -317,8 +317,8 @@ func TestSitesAPIZstdUploadAndCapabilityHeader(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("check path: %d %s", resp.StatusCode, body(resp))
 	}
-	if got := resp.Header.Get("X-Shelf-Upload-Encodings"); got != "zstd,gzip" {
-		t.Fatalf("X-Shelf-Upload-Encodings = %q, want zstd,gzip", got)
+	if got := resp.Header.Get("X-Shelf-Upload-Encodings"); got != "delta+zstd,zstd,gzip" {
+		t.Fatalf("X-Shelf-Upload-Encodings = %q, want delta+zstd,zstd,gzip", got)
 	}
 
 	resp = ts.uploadAs("znotes", key, "folder", "application/zstd",
@@ -334,8 +334,8 @@ func TestSitesAPIZstdUploadAndCapabilityHeader(t *testing.T) {
 	}
 
 	resp = ts.api("GET", "/sites/znotes", key, nil)
-	if got := resp.Header.Get("X-Shelf-Upload-Encodings"); got != "zstd,gzip" {
-		t.Fatalf("taken path X-Shelf-Upload-Encodings = %q, want zstd,gzip", got)
+	if got := resp.Header.Get("X-Shelf-Upload-Encodings"); got != "delta+zstd,zstd,gzip" {
+		t.Fatalf("taken path X-Shelf-Upload-Encodings = %q, want delta+zstd,zstd,gzip", got)
 	}
 
 	resp = ts.uploadAs("znotes", key, "file", "application/zstd",
