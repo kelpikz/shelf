@@ -11,6 +11,7 @@ import (
 	"github.com/kelpikz/shelf/server/internal/admin"
 	"github.com/kelpikz/shelf/server/internal/api"
 	"github.com/kelpikz/shelf/server/internal/auth"
+	"github.com/kelpikz/shelf/server/internal/compress"
 	"github.com/kelpikz/shelf/server/internal/config"
 	"github.com/kelpikz/shelf/server/internal/serving"
 	"github.com/kelpikz/shelf/server/internal/sites"
@@ -18,9 +19,9 @@ import (
 
 func New(cfg config.Config, p auth.Provider, sessions *auth.Sessions, cli *auth.CLI, s *sites.Sites) http.Handler {
 	adminHost, filesHost := host(cfg.AdminURL), host(cfg.FilesURL)
-	adminApp := admin.New(cfg.OwnerEmail, cfg.OwnerGitHubID, cfg.AdminURL, cfg.FilesURL, p, sessions, cli, s).Handler()
-	cliAPI := api.New(cfg.AdminURL, cfg.FilesURL, cli, s).Handler()
-	files := serving.New(s, sessions, cfg.AdminURL, cfg.FilesURL).Handler()
+	adminApp := compress.Middleware(admin.New(cfg.OwnerEmail, cfg.OwnerGitHubID, cfg.AdminURL, cfg.FilesURL, p, sessions, cli, s).Handler())
+	cliAPI := compress.Middleware(api.New(cfg.AdminURL, cfg.FilesURL, cli, s).Handler())
+	files := compress.Middleware(serving.New(s, sessions, cfg.AdminURL, cfg.FilesURL).Handler())
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

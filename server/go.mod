@@ -3,7 +3,9 @@ module github.com/kelpikz/shelf/server
 go 1.27.1
 
 require (
+	github.com/andybalholm/brotli v1.3.0
 	github.com/google/uuid v1.6.0
+	github.com/klauspost/compress v1.20.5
 	golang.org/x/oauth2 v0.37.0
 	golang.org/x/sys v0.48.0
 	modernc.org/sqlite v1.60.1
