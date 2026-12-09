@@ -74,6 +74,7 @@ func (s *Sites) prepareUploadStorage(ctx context.Context) error {
 type stagedUpload struct {
 	path, file, folder, dir string
 	kind                    Kind
+	expectedVersion         string // if set, installSite requires the live Site to match
 	installed               bool
 }
 
@@ -110,6 +111,9 @@ func (s *Sites) installSite(ctx context.Context, upload *stagedUpload) (Site, er
 	if err != nil {
 		return Site{}, err
 	}
+	if upload.expectedVersion != "" && (!found || old.Version() != upload.expectedVersion) {
+		return Site{}, ErrBaseMismatch
+	}
 	now := s.Now().Unix()
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO sites (path, kind, file, folder, visibility, archived, created_at, updated_at)
@@ -124,6 +128,7 @@ func (s *Sites) installSite(ctx context.Context, upload *stagedUpload) (Site, er
 	upload.installed = true
 	if found {
 		s.removeFolder(old.folder)
+		s.hashes.delete(old.folder)
 	}
 	site, _, err := s.Get(ctx, upload.path)
 	return site, err

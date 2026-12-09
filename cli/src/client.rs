@@ -1,6 +1,7 @@
 //! One function for each API request. Answers are JSON. Every error has the
 //! shape {"error": {"code": "...", "message": "..."}}.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -154,20 +155,35 @@ impl Site {
 struct PathCheck {
     taken: bool,
     site: Option<Site>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    files: Option<HashMap<String, String>>,
 }
 
 pub struct PathStatus {
     pub site: Option<Site>,
     pub supports_zstd: bool,
+    pub supports_delta: bool,
+    pub base_version: Option<String>,
+    pub existing_files: Option<HashMap<String, String>>,
 }
 
-fn header_supports_zstd(headers: &reqwest::header::HeaderMap) -> bool {
+fn header_supports_encoding(headers: &reqwest::header::HeaderMap, encoding: &str) -> bool {
     headers
         .get_all("x-shelf-upload-encodings")
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|s| s.split(','))
-        .any(|token| token.trim().eq_ignore_ascii_case("zstd"))
+        .any(|token| token.trim().eq_ignore_ascii_case(encoding))
+}
+
+fn header_supports_zstd(headers: &reqwest::header::HeaderMap) -> bool {
+    header_supports_encoding(headers, "zstd")
+}
+
+fn header_supports_delta(headers: &reqwest::header::HeaderMap) -> bool {
+    header_supports_encoding(headers, "delta+zstd")
 }
 
 impl fmt::Display for ApiError {
@@ -249,14 +265,22 @@ impl Client {
     }
 
     pub fn check_path(&self, key: &str, path: &str) -> Result<PathStatus> {
-        let resp = self
-            .http
-            .get(self.site_url(path)?)
-            .bearer_auth(key)
-            .send()
-            .context("Could not check the Site path.")?;
+        self.check_path_with(key, path, false)
+    }
+
+    pub fn check_path_for_upload(&self, key: &str, path: &str) -> Result<PathStatus> {
+        self.check_path_with(key, path, true)
+    }
+
+    fn check_path_with(&self, key: &str, path: &str, include_manifest: bool) -> Result<PathStatus> {
+        let mut req = self.http.get(self.site_url(path)?).bearer_auth(key);
+        if include_manifest {
+            req = req.header("X-Shelf-Include-Manifest", "1");
+        }
+        let resp = req.send().context("Could not check the Site path.")?;
         let resp = checked_response(resp)?;
         let supports_zstd = header_supports_zstd(resp.headers());
+        let supports_delta = header_supports_delta(resp.headers());
         let check: PathCheck = resp
             .json()
             .context("The path-check response is not valid.")?;
@@ -266,9 +290,22 @@ impl Client {
         if let Some(site) = &check.site {
             site.validate(path)?;
         }
+        let base_version = if check.taken {
+            check.version.filter(|v| !v.is_empty())
+        } else {
+            None
+        };
+        let existing_files = if base_version.is_some() {
+            check.files
+        } else {
+            None
+        };
         Ok(PathStatus {
             site: check.site,
             supports_zstd,
+            supports_delta,
+            base_version,
+            existing_files,
         })
     }
 
@@ -420,11 +457,17 @@ pub fn is_unauthorized(err: &anyhow::Error) -> bool {
         .is_some_and(|e| e.status == 401)
 }
 
+/// True if the server rejected a delta upload because the Site changed.
+pub fn is_base_mismatch(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<ApiError>()
+        .is_some_and(|e| e.status == 409 && e.code == "base_mismatch")
+}
+
 #[cfg(test)]
 mod tests {
     use reqwest::header::{HeaderMap, HeaderValue};
 
-    use super::{Poll, SavedKey, header_supports_zstd};
+    use super::{Poll, SavedKey, header_supports_delta, header_supports_zstd};
 
     #[test]
     fn approved_poll_has_the_device_name() {
@@ -465,5 +508,14 @@ mod tests {
         headers.append("x-shelf-upload-encodings", HeaderValue::from_static("gzip"));
         headers.append("x-shelf-upload-encodings", HeaderValue::from_static("zstd"));
         assert!(header_supports_zstd(&headers));
+        assert!(!header_supports_delta(&headers));
+
+        headers.clear();
+        headers.insert(
+            "x-shelf-upload-encodings",
+            HeaderValue::from_static("delta+zstd,zstd,gzip"),
+        );
+        assert!(header_supports_zstd(&headers));
+        assert!(header_supports_delta(&headers));
     }
 }

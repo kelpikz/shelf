@@ -27,8 +27,9 @@ import (
 type ArchiveFormat string
 
 const (
-	ArchiveGzip ArchiveFormat = "gzip"
-	ArchiveZstd ArchiveFormat = "zstd"
+	ArchiveGzip      ArchiveFormat = "gzip"
+	ArchiveZstd      ArchiveFormat = "zstd"
+	ArchiveDeltaZstd ArchiveFormat = "delta+zstd"
 )
 
 const (
@@ -81,6 +82,8 @@ type Sites struct {
 
 	// channel to ensure only 1 sites is being uploaded at the moment
 	upload chan struct{}
+
+	hashes hashCache // bounded SHA-256 cache per Site version
 
 	mu sync.Mutex // one Publish or Delete at a time
 }
@@ -172,6 +175,7 @@ func (s *Sites) Delete(ctx context.Context, path string) error {
 		return err
 	}
 	s.removeFolder(site.folder)
+	s.hashes.delete(site.folder)
 	return nil
 }
 
