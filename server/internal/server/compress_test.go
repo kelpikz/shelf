@@ -164,16 +164,29 @@ func TestServerCompressionSiteVisibilities(t *testing.T) {
 	ctx := context.Background()
 	siteFiles := realisticSiteFiles()
 
-	pubSite := ts.publish(t, "public-site", siteFiles)
+	ts.publish(t, "public-site", siteFiles)
 	if err := ts.sites.SetVisibility(ctx, "public-site", sites.Public); err != nil {
 		t.Fatal(err)
 	}
-	unlistedSite := ts.publish(t, "unlisted-site", siteFiles)
+	ts.publish(t, "unlisted-site", siteFiles)
 	if err := ts.sites.SetVisibility(ctx, "unlisted-site", sites.Unlisted); err != nil {
 		t.Fatal(err)
 	}
-	privSite := ts.publish(t, "private-site", siteFiles)
+	ts.publish(t, "private-site", siteFiles)
 	viewCookie := ts.viewCookie(t)
+
+	identityETag := func(target string, cookies ...*http.Cookie) string {
+		t.Helper()
+		resp, _ := ts.doReq("GET", target, "", nil, cookies...)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("identity GET %s: status %d", target, resp.StatusCode)
+		}
+		etag := resp.Header.Get("ETag")
+		if len(etag) < 2 || etag[0] != '"' || etag[len(etag)-1] != '"' {
+			t.Fatalf("identity GET %s: unexpected ETag %q", target, etag)
+		}
+		return etag[1 : len(etag)-1]
+	}
 
 	// 1. Public Site: compressible files compress cleanly with br, zstd, gzip; PNG stays raw.
 	compressiblePaths := []struct {
@@ -189,6 +202,7 @@ func TestServerCompressionSiteVisibilities(t *testing.T) {
 
 	for _, tc := range compressiblePaths {
 		want := []byte(siteFiles[tc.fileKey])
+		baseETag := identityETag(filesURL + tc.urlPath)
 		for _, enc := range []string{"br", "zstd", "gzip"} {
 			resp, raw := ts.doReq("GET", filesURL+tc.urlPath, enc, nil)
 			if resp.StatusCode != http.StatusOK {
@@ -206,7 +220,7 @@ func TestServerCompressionSiteVisibilities(t *testing.T) {
 			if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
 				t.Fatalf("%s (%s): missing nosniff", tc.urlPath, enc)
 			}
-			wantETag := `"` + pubSite.Version() + `-` + enc + `"`
+			wantETag := `"` + baseETag + `-` + enc + `"`
 			if got := resp.Header.Get("ETag"); got != wantETag {
 				t.Fatalf("%s (%s): ETag = %q, want %q", tc.urlPath, enc, got, wantETag)
 			}
@@ -238,12 +252,13 @@ func TestServerCompressionSiteVisibilities(t *testing.T) {
 	}
 
 	// Public PNG stays uncompressed, unsuffixed ETag, no Vary.
+	pngBaseETag := identityETag(filesURL + "/public-site/img/photo.png")
 	pngResp, pngRaw := ts.doReq("GET", filesURL+"/public-site/img/photo.png", "gzip, deflate, br, zstd", nil)
 	if pngResp.StatusCode != http.StatusOK || pngResp.Header.Get("Content-Encoding") != "" || pngResp.Header.Get("Vary") != "" {
 		t.Fatalf("png: %d ce=%q vary=%q", pngResp.StatusCode, pngResp.Header.Get("Content-Encoding"), pngResp.Header.Get("Vary"))
 	}
-	if pngResp.Header.Get("ETag") != `"`+pubSite.Version()+`"` {
-		t.Fatalf("png ETag = %q", pngResp.Header.Get("ETag"))
+	if pngResp.Header.Get("ETag") != `"`+pngBaseETag+`"` {
+		t.Fatalf("png ETag = %q, want %q", pngResp.Header.Get("ETag"), `"`+pngBaseETag+`"`)
 	}
 	if string(pngRaw) != siteFiles["img/photo.png"] {
 		t.Fatal("png body mismatch")
@@ -260,6 +275,7 @@ func TestServerCompressionSiteVisibilities(t *testing.T) {
 	}
 
 	// 2. Unlisted Site: compressed + preserves X-Robots-Tag and Cache-Control: no-cache on 200 and 304.
+	unBaseETag := identityETag(filesURL + "/unlisted-site/")
 	unResp, unRaw := ts.doReq("GET", filesURL+"/unlisted-site/", "gzip, deflate, br, zstd", nil)
 	if unResp.StatusCode != http.StatusOK || unResp.Header.Get("Content-Encoding") != "br" {
 		t.Fatalf("unlisted: %d ce=%q", unResp.StatusCode, unResp.Header.Get("Content-Encoding"))
@@ -270,7 +286,7 @@ func TestServerCompressionSiteVisibilities(t *testing.T) {
 	if !bytes.Equal(decompressBody(t, "br", unRaw), []byte(siteFiles["index.html"])) {
 		t.Fatal("unlisted body mismatch")
 	}
-	unETag := `"` + unlistedSite.Version() + `-br"`
+	unETag := `"` + unBaseETag + `-br"`
 	if unResp.Header.Get("ETag") != unETag {
 		t.Fatalf("unlisted ETag = %q, want %q", unResp.Header.Get("ETag"), unETag)
 	}
@@ -280,6 +296,7 @@ func TestServerCompressionSiteVisibilities(t *testing.T) {
 	}
 
 	// 3. Private Site: Owner gets compressed 200 + 304 with no-store; Visitor gets compressed 404.
+	privBaseETag := identityETag(filesURL+"/private-site/", viewCookie)
 	privResp, privRaw := ts.doReq("GET", filesURL+"/private-site/", "gzip, deflate, br, zstd", nil, viewCookie)
 	if privResp.StatusCode != http.StatusOK || privResp.Header.Get("Content-Encoding") != "br" {
 		t.Fatalf("private owner: %d ce=%q", privResp.StatusCode, privResp.Header.Get("Content-Encoding"))
@@ -290,7 +307,10 @@ func TestServerCompressionSiteVisibilities(t *testing.T) {
 	if !bytes.Equal(decompressBody(t, "br", privRaw), []byte(siteFiles["index.html"])) {
 		t.Fatal("private body mismatch")
 	}
-	privETag := `"` + privSite.Version() + `-br"`
+	privETag := `"` + privBaseETag + `-br"`
+	if privResp.Header.Get("ETag") != privETag {
+		t.Fatalf("private ETag = %q, want %q", privResp.Header.Get("ETag"), privETag)
+	}
 	priv304, _ := ts.doReq("GET", filesURL+"/private-site/", "br", map[string]string{"If-None-Match": privETag}, viewCookie)
 	if priv304.StatusCode != http.StatusNotModified || priv304.Header.Get("Cache-Control") != "no-store" || priv304.Header.Get("ETag") != privETag {
 		t.Fatalf("private 304: %d headers=%v", priv304.StatusCode, priv304.Header)
