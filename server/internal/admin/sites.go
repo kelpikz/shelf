@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/kelpikz/shelf/server/internal/assets"
 	"github.com/kelpikz/shelf/server/internal/auth"
 	"github.com/kelpikz/shelf/server/internal/sites"
 )
@@ -36,7 +37,7 @@ func (a *App) siteAction(w http.ResponseWriter, r *http.Request) {
 	case "delete":
 		// The Owner types the path to confirm.
 		if r.PostFormValue("confirm") != path {
-			http.Redirect(w, r, "/?error=confirm", http.StatusSeeOther)
+			assets.Redirect(w, r, "/?error=confirm", http.StatusSeeOther)
 			return
 		}
 		err = a.Sites.Delete(ctx, path)
@@ -48,12 +49,12 @@ func (a *App) siteAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, sites.ErrNotFound) {
-		http.Redirect(w, r, "/?error=gone", http.StatusSeeOther)
+		assets.Redirect(w, r, "/?error=gone", http.StatusSeeOther)
 		return
 	}
 	if err != nil {
 		a.serverError(w, err)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	assets.Redirect(w, r, "/", http.StatusSeeOther)
 }

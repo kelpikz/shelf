@@ -7,8 +7,12 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/kelpikz/shelf/server/internal/assets"
 	"github.com/kelpikz/shelf/server/internal/auth"
 	"github.com/kelpikz/shelf/server/internal/sites"
 )
@@ -16,19 +20,37 @@ import (
 //go:embed templates static
 var files embed.FS
 
-func loadPages() map[string]*template.Template {
+func loadPages(static *assets.Bundle) map[string]*template.Template {
 	funcs := template.FuncMap{
 		// site gives the "site" template one Site and what its forms need.
 		"site": func(page map[string]any, site sites.Site) map[string]any {
 			return map[string]any{"Site": site, "FilesURL": page["FilesURL"], "CSRF": page["Session"].(auth.Session).CSRF}
 		},
-		"endsIn": endsIn,
+		"endsIn":    endsIn,
+		"asset":     static.URL,
+		"avatarURL": avatarURL,
 	}
 	pages := map[string]*template.Template{}
 	for _, name := range []string{"login.html", "thanks.html", "sites.html", "cli.html"} {
 		pages[name] = template.Must(template.New("").Funcs(funcs).ParseFS(files, "templates/base.html", "templates/"+name))
 	}
 	return pages
+}
+
+// avatarURL asks GitHub for a 56px image (2x for the 28x28 avatar) when no
+// size parameter is already set. Other hosts stay unchanged.
+func avatarURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || !strings.EqualFold(u.Host, "avatars.githubusercontent.com") {
+		return raw
+	}
+	q := u.Query()
+	if q.Has("s") || q.Has("size") {
+		return raw
+	}
+	q.Set("s", "56")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // endsIn rounds to the nearest day, the same as the CLI, so a new 30-day key
@@ -51,9 +73,11 @@ func (a *App) render(w http.ResponseWriter, status int, page string, data any) {
 		a.serverError(w, err)
 		return
 	}
+	out := assets.CompactHTML(buf.Bytes())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
 	w.WriteHeader(status)
-	buf.WriteTo(w)
+	w.Write(out)
 }
 
 func (a *App) serverError(w http.ResponseWriter, err error) {

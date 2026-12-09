@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/kelpikz/shelf/server/internal/assets"
 	"github.com/kelpikz/shelf/server/internal/auth"
 	"github.com/kelpikz/shelf/server/internal/sites"
 )
@@ -22,19 +23,20 @@ type App struct {
 	CLI           *auth.CLI
 	Sites         *sites.Sites
 
-	pages map[string]*template.Template
+	pages  map[string]*template.Template
+	static *assets.Bundle
 }
 
 func New(ownerEmail string, ownerGitHubID int64, adminURL, filesURL string, p auth.Provider, s *auth.Sessions, cli *auth.CLI, st *sites.Sites) *App {
+	staticFS, _ := fs.Sub(files, "static")
+	static := assets.MustBundle(staticFS, "/static/")
 	return &App{
 		OwnerEmail: ownerEmail, OwnerGitHubID: ownerGitHubID, AdminURL: adminURL, FilesURL: filesURL,
-		Provider: p, Sessions: s, CLI: cli, Sites: st, pages: loadPages(),
+		Provider: p, Sessions: s, CLI: cli, Sites: st, pages: loadPages(static), static: static,
 	}
 }
 
 func (a *App) Handler() http.Handler {
-	static, _ := fs.Sub(files, "static")
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", a.home)
 	mux.HandleFunc("GET /login", a.login)
@@ -48,14 +50,14 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /cli/approve/{step}", a.cliApproveStep)
 	mux.HandleFunc("POST /cli/keys/{id}/revoke", a.revokeKey)
 	mux.HandleFunc("POST /cli/keys/{id}/update", a.updateKey)
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	mux.Handle("GET /static/", a.static)
 	return securityHeaders(mux)
 }
 
 func (a *App) home(w http.ResponseWriter, r *http.Request) {
 	sess, ok := a.session(w, r)
 	if !ok {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		assets.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
 	// Only a page visit by the person counts as use. If the renewal fails,

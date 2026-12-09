@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/kelpikz/shelf/server/internal/assets"
 	"github.com/kelpikz/shelf/server/internal/auth"
 )
 
@@ -22,7 +23,7 @@ func (s *Serving) viewLogin(w http.ResponseWriter, r *http.Request) {
 	state := auth.RandomToken()
 	setViewStateCookie(w, state)
 	q := url.Values{"state": {state}, "return": {target}}
-	http.Redirect(w, r, s.AdminURL+"/view?"+q.Encode(), http.StatusFound)
+	assets.Redirect(w, r, s.AdminURL+"/view?"+q.Encode(), http.StatusFound)
 }
 
 func (s *Serving) finishView(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +41,7 @@ func (s *Serving) finishView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setViewSessionCookies(w, token, expires)
-	http.Redirect(w, r, target, http.StatusSeeOther)
+	assets.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 // auth for private sites
