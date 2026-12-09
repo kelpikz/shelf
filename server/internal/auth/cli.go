@@ -38,6 +38,9 @@ var BadNameMessage = fmt.Sprintf("A device name has 1 to %d characters, and no c
 // KeyPrefix starts every CLI key, so a leaked key is easy to find.
 const KeyPrefix = "shelf_"
 
+// MaxPollWait caps long-polling below the HTTP server's 30s WriteTimeout.
+const MaxPollWait = 20 * time.Second
+
 // No vowels (no words), no look-alike characters. RFC 8628, section 6.1.
 const userCodeChars = "BCDFGHJKLMNPQRSTVWXZ"
 
@@ -93,6 +96,9 @@ type CLI struct {
 
 	pollMu  sync.Mutex // one Poll at a time, so one approval gives one key
 	startMu sync.Mutex // one StartLogin at a time, so the count holds until the insert
+
+	notifyMu sync.Mutex
+	notifyCh chan struct{} // closed and cleared whenever a pending login changes
 }
 
 func NewCLI(db *sql.DB) *CLI {
@@ -226,7 +232,26 @@ func (c *CLI) decide(ctx context.Context, userCode, status, deviceName string) e
 		c.failures = append(c.failures, now)
 		return ErrBadCode
 	}
+	c.notifyWaiters()
 	return nil
+}
+
+func (c *CLI) waitChan() <-chan struct{} {
+	c.notifyMu.Lock()
+	defer c.notifyMu.Unlock()
+	if c.notifyCh == nil {
+		c.notifyCh = make(chan struct{})
+	}
+	return c.notifyCh
+}
+
+func (c *CLI) notifyWaiters() {
+	c.notifyMu.Lock()
+	if c.notifyCh != nil {
+		close(c.notifyCh)
+		c.notifyCh = nil
+	}
+	c.notifyMu.Unlock()
 }
 
 // tooManyTries drops wrong tries older than TriesWindow. c.mu must be held.
@@ -244,6 +269,53 @@ func (c *CLI) tooManyTries(now time.Time) bool {
 // Poll is the CLI asking about its login. On PollApproved it gives the key.
 // The key is given once: the login row is deleted in the same transaction.
 func (c *CLI) Poll(ctx context.Context, deviceCode string) (PollStatus, NewKey, error) {
+	return c.poll(ctx, deviceCode, true)
+}
+
+// PollLong waits up to wait (capped at MaxPollWait) for the Owner to approve
+// or deny the login before returning PollWait.
+func (c *CLI) PollLong(ctx context.Context, deviceCode string, wait time.Duration) (PollStatus, NewKey, error) {
+	if wait <= 0 {
+		return c.Poll(ctx, deviceCode)
+	}
+	if wait > MaxPollWait {
+		wait = MaxPollWait
+	}
+
+	// Subscribe before reading the database so a decision right after the
+	// initial query still wakes this waiter.
+	ch := c.waitChan()
+	status, key, err := c.poll(ctx, deviceCode, true)
+	if err != nil || status != PollWait {
+		return status, key, err
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-ch:
+			ch = c.waitChan()
+			status, key, err = c.poll(ctx, deviceCode, false)
+			if err != nil {
+				if ctx.Err() != nil {
+					return PollWait, NewKey{}, nil
+				}
+				return "", NewKey{}, err
+			}
+			if status != PollWait {
+				return status, key, nil
+			}
+		case <-timer.C:
+			return PollWait, NewKey{}, nil
+		case <-ctx.Done():
+			return PollWait, NewKey{}, nil
+		}
+	}
+}
+
+func (c *CLI) poll(ctx context.Context, deviceCode string, checkRate bool) (PollStatus, NewKey, error) {
 	c.pollMu.Lock()
 	defer c.pollMu.Unlock()
 
@@ -261,11 +333,13 @@ func (c *CLI) Poll(ctx context.Context, deviceCode string) (PollStatus, NewKey, 
 		return "", NewKey{}, err
 	}
 
-	if _, err := c.db.ExecContext(ctx, `UPDATE cli_logins SET polled_at = ? WHERE device_hash = ?`, now.Unix(), id); err != nil {
-		return "", NewKey{}, err
-	}
-	if polledAt != 0 && now.Sub(time.Unix(polledAt, 0)) < c.PollEvery {
-		return PollSlowDown, NewKey{}, nil
+	if checkRate {
+		if _, err := c.db.ExecContext(ctx, `UPDATE cli_logins SET polled_at = ? WHERE device_hash = ?`, now.Unix(), id); err != nil {
+			return "", NewKey{}, err
+		}
+		if polledAt != 0 && now.Sub(time.Unix(polledAt, 0)) < c.PollEvery {
+			return PollSlowDown, NewKey{}, nil
+		}
 	}
 
 	switch status {

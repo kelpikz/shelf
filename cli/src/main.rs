@@ -268,7 +268,7 @@ fn login(server: &str) -> Result<()> {
     let _ = open::that_detached(&start.verification_uri);
     ui::dim("Approve the login on that page. The CLI waits for you.");
 
-    let key = login::wait_for_key(
+    let key = login::wait_for_key_adaptive(
         Duration::from_secs(start.interval),
         || client.poll(&start.device_code),
         thread::sleep,
