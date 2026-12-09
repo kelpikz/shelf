@@ -36,6 +36,7 @@ func (a *API) checkPath(w http.ResponseWriter, r *http.Request) {
 		s := a.siteResponse(site)
 		result = &s
 	}
+	w.Header().Set("X-Shelf-Upload-Encodings", "zstd,gzip")
 	writeJSON(w, http.StatusOK, struct {
 		Taken bool          `json:"taken"`
 		Site  *siteResponse `json:"site"`
@@ -43,7 +44,7 @@ func (a *API) checkPath(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) uploadSite(w http.ResponseWriter, r *http.Request) {
-	kind, ok := a.readUploadRequest(w, r)
+	kind, format, ok := a.readUploadRequest(w, r)
 	if !ok {
 		return
 	}
@@ -54,7 +55,7 @@ func (a *API) uploadSite(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cancel()
 
-	site, err := a.Sites.Publish(r.Context(), r.PathValue("path"), kind, r.Body)
+	site, err := a.Sites.PublishArchive(r.Context(), r.PathValue("path"), kind, format, r.Body)
 	if err != nil {
 		if r.Context().Err() != nil {
 			err = r.Context().Err()

@@ -12,25 +12,34 @@ import (
 
 // readUploadRequest checks the metadata without reading the body.
 // On failure it writes the response.
-func (a *API) readUploadRequest(w http.ResponseWriter, r *http.Request) (sites.Kind, bool) {
-	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/gzip" {
-		writeError(w, http.StatusUnsupportedMediaType, "bad_request", "Send a .tar.gz with Content-Type: application/gzip.")
-		return "", false
+func (a *API) readUploadRequest(w http.ResponseWriter, r *http.Request) (sites.Kind, sites.ArchiveFormat, bool) {
+	var format sites.ArchiveFormat
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil {
+		switch mt {
+		case "application/gzip":
+			format = sites.ArchiveGzip
+		case "application/zstd":
+			format = sites.ArchiveZstd
+		}
+	}
+	if format == "" {
+		writeError(w, http.StatusUnsupportedMediaType, "bad_request", "Send a .tar.zst or .tar.gz with Content-Type: application/zstd or application/gzip.")
+		return "", "", false
 	}
 	if r.Header.Get("Content-Encoding") != "" {
-		writeError(w, http.StatusUnsupportedMediaType, "bad_request", "Send raw gzip bytes without Content-Encoding.")
-		return "", false
+		writeError(w, http.StatusUnsupportedMediaType, "bad_request", "Send raw archive bytes without Content-Encoding.")
+		return "", "", false
 	}
 	query := r.URL.Query()["kind"]
 	if len(query) != 1 || (query[0] != string(sites.File) && query[0] != string(sites.Folder)) {
 		writeError(w, http.StatusBadRequest, "bad_upload", "Set kind=file or kind=folder.")
-		return "", false
+		return "", "", false
 	}
 	if r.ContentLength > a.Sites.MaxUpload {
 		siteError(w, sites.ErrUploadTooLarge)
-		return "", false
+		return "", "", false
 	}
-	return sites.Kind(query[0]), true
+	return sites.Kind(query[0]), format, true
 }
 
 // limitUploadRequest bounds the body and read time. The caller must cancel

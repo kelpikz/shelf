@@ -20,6 +20,20 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+type ArchiveFormat string
+
+const (
+	ArchiveGzip ArchiveFormat = "gzip"
+	ArchiveZstd ArchiveFormat = "zstd"
+)
+
+const (
+	zstdMaxWindow = 8 << 20
+	zstdMaxMemory = 16 << 20
 )
 
 type Kind string
@@ -58,7 +72,7 @@ type Sites struct {
 	Now func() time.Time
 
 	// Limits for one upload.
-	MaxUpload    int64 // bytes of the .tar.gz
+	MaxUpload    int64 // bytes of the compressed archive
 	MaxUnpacked  int64 // bytes of all files after unpacking
 	MaxFiles     int
 	MinFreeSpace uint64 // free bytes to leave after staging
@@ -208,10 +222,16 @@ func (s *Sites) removeFolder(folder string) {
 	}
 }
 
-// unpack writes the files of a .tar.gz into dir. It refuses an entry that
-// can write outside dir (a link, "..", or an absolute path), a dotfile, and
-// an upload over the limits. For a one-file Site, it gives the file name.
+// unpack writes the files of a .tar.gz into dir.
 func (s *Sites) unpack(ctx context.Context, dir string, kind Kind, tarGz io.Reader) (string, error) {
+	return s.unpackArchive(ctx, dir, kind, ArchiveGzip, tarGz)
+}
+
+// unpackArchive writes the files of a .tar.gz or .tar.zst into dir. It refuses
+// an entry that can write outside dir (a link, "..", or an absolute path), a
+// dotfile, and an upload over the limits. For a one-file Site, it gives the
+// file name.
+func (s *Sites) unpackArchive(ctx context.Context, dir string, kind Kind, format ArchiveFormat, archive io.Reader) (string, error) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -221,18 +241,44 @@ func (s *Sites) unpack(ctx context.Context, dir string, kind Kind, tarGz io.Read
 	}
 	defer root.Close()
 
-	gz, err := gzip.NewReader(&limitReader{r: tarGz, n: s.MaxUpload, msg: "the upload is too large", err: ErrUploadTooLarge})
-	if err != nil {
-		if errors.Is(err, ErrBadUpload) {
-			return "", err
+	limited := &limitReader{r: archive, n: s.MaxUpload, msg: "the upload is too large", err: ErrUploadTooLarge}
+	var stream io.Reader
+	var archiveLabel string
+	switch format {
+	case ArchiveGzip:
+		gz, err := gzip.NewReader(limited)
+		if err != nil {
+			if errors.Is(err, ErrBadUpload) {
+				return "", err
+			}
+			return "", fmt.Errorf("%w: not a .tar.gz: %w", ErrBadUpload, err)
 		}
-		return "", fmt.Errorf("%w: not a .tar.gz: %w", ErrBadUpload, err)
+		defer gz.Close()
+		stream = gz
+		archiveLabel = ".tar.gz"
+	case ArchiveZstd:
+		dec, err := zstd.NewReader(limited,
+			zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderMaxWindow(zstdMaxWindow),
+			zstd.WithDecoderMaxMemory(zstdMaxMemory),
+		)
+		if err != nil {
+			if errors.Is(err, ErrBadUpload) {
+				return "", err
+			}
+			return "", fmt.Errorf("%w: not a .tar.zst: %w", ErrBadUpload, err)
+		}
+		defer dec.Close()
+		stream = dec
+		archiveLabel = ".tar.zst"
+	default:
+		return "", badUpload("unknown archive format %q", format)
 	}
-	defer gz.Close()
+
 	// A small upload can unpack to a very large stream. Limit all of it: the
 	// files, the tar headers and padding, and the data after the tar end.
 	unpackedStream := &limitReader{
-		r: gz, n: s.MaxUnpacked + int64(s.MaxFiles+1)*tarOverhead,
+		r: stream, n: s.MaxUnpacked + int64(s.MaxFiles+1)*tarOverhead,
 		msg: fmt.Sprintf("more than %d MB after unpacking", s.MaxUnpacked>>20),
 	}
 	checkedStream := contextReader{ctx, unpackedStream}
@@ -278,10 +324,13 @@ func (s *Sites) unpack(ctx context.Context, dir string, kind Kind, tarGz io.Read
 			break
 		}
 		if err != nil {
+			if limited.n < 0 {
+				return "", limited.err
+			}
 			if errors.Is(err, ErrBadUpload) {
 				return "", err
 			}
-			return "", fmt.Errorf("%w: broken .tar.gz: %w", ErrBadUpload, err)
+			return "", fmt.Errorf("%w: broken %s: %w", ErrBadUpload, archiveLabel, err)
 		}
 
 		name := strings.TrimSuffix(h.Name, "/")
@@ -325,6 +374,9 @@ func (s *Sites) unpack(ctx context.Context, dir string, kind Kind, tarGz io.Read
 		}
 		unpacked += h.Size
 		if err := writeFile(root, name, tr); err != nil {
+			if limited.n < 0 {
+				return "", limited.err
+			}
 			if errors.Is(err, ErrBadUpload) {
 				return "", err
 			}
@@ -332,13 +384,16 @@ func (s *Sites) unpack(ctx context.Context, dir string, kind Kind, tarGz io.Read
 		}
 	}
 
-	// The tar end is not the stream end. Read the rest, so that the gzip
+	// The tar end is not the stream end. Read the rest, so that the archive
 	// checksum is checked and data after the end counts toward the limits.
 	if _, err := io.Copy(io.Discard, checkedStream); err != nil {
+		if limited.n < 0 {
+			return "", limited.err
+		}
 		if errors.Is(err, ErrBadUpload) {
 			return "", err
 		}
-		return "", fmt.Errorf("%w: broken .tar.gz: %w", ErrBadUpload, err)
+		return "", fmt.Errorf("%w: broken %s: %w", ErrBadUpload, archiveLabel, err)
 	}
 
 	switch {

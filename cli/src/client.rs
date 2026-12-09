@@ -156,6 +156,20 @@ struct PathCheck {
     site: Option<Site>,
 }
 
+pub struct PathStatus {
+    pub site: Option<Site>,
+    pub supports_zstd: bool,
+}
+
+fn header_supports_zstd(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get_all("x-shelf-upload-encodings")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .any(|token| token.trim().eq_ignore_ascii_case("zstd"))
+}
+
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(&self.message)
@@ -234,14 +248,16 @@ impl Client {
         Ok(url)
     }
 
-    pub fn check_path(&self, key: &str, path: &str) -> Result<Option<Site>> {
+    pub fn check_path(&self, key: &str, path: &str) -> Result<PathStatus> {
         let resp = self
             .http
             .get(self.site_url(path)?)
             .bearer_auth(key)
             .send()
             .context("Could not check the Site path.")?;
-        let check: PathCheck = checked_response(resp)?
+        let resp = checked_response(resp)?;
+        let supports_zstd = header_supports_zstd(resp.headers());
+        let check: PathCheck = resp
             .json()
             .context("The path-check response is not valid.")?;
         if check.taken != check.site.is_some() {
@@ -250,7 +266,10 @@ impl Client {
         if let Some(site) = &check.site {
             site.validate(path)?;
         }
-        Ok(check.site)
+        Ok(PathStatus {
+            site: check.site,
+            supports_zstd,
+        })
     }
 
     pub fn list_sites(&self, key: &str, all: bool) -> Result<Vec<Site>> {
@@ -290,14 +309,21 @@ impl Client {
         Ok(())
     }
 
-    pub fn upload(&self, key: &str, path: &str, kind: SiteKind, archive: Vec<u8>) -> Result<Site> {
+    pub fn upload(
+        &self,
+        key: &str,
+        path: &str,
+        kind: SiteKind,
+        format: crate::pack::Format,
+        archive: Vec<u8>,
+    ) -> Result<Site> {
         let mut url = self.site_url(path)?;
         url.query_pairs_mut().append_pair("kind", kind.as_str());
         let resp = self
             .http
             .put(url)
             .bearer_auth(key)
-            .header("Content-Type", "application/gzip")
+            .header("Content-Type", format.content_type())
             .timeout(Duration::from_secs(180))
             .body(archive)
             .send()
@@ -396,7 +422,9 @@ pub fn is_unauthorized(err: &anyhow::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Poll, SavedKey};
+    use reqwest::header::{HeaderMap, HeaderValue};
+
+    use super::{Poll, SavedKey, header_supports_zstd};
 
     #[test]
     fn approved_poll_has_the_device_name() {
@@ -411,5 +439,31 @@ mod tests {
     fn a_key_saved_before_device_names_still_loads() {
         let key: SavedKey = serde_json::from_str(r#"{"key":"shelf_x","expires_at":1}"#).unwrap();
         assert_eq!(key.device_name, "");
+    }
+
+    #[test]
+    fn upload_encoding_header_parses_zstd_token() {
+        let mut headers = HeaderMap::new();
+        assert!(!header_supports_zstd(&headers));
+
+        headers.insert("x-shelf-upload-encodings", HeaderValue::from_static("gzip"));
+        assert!(!header_supports_zstd(&headers));
+
+        headers.insert(
+            "x-shelf-upload-encodings",
+            HeaderValue::from_static("myzstd, gzip"),
+        );
+        assert!(!header_supports_zstd(&headers));
+
+        headers.insert(
+            "x-shelf-upload-encodings",
+            HeaderValue::from_static("gzip, ZSTD"),
+        );
+        assert!(header_supports_zstd(&headers));
+
+        headers.clear();
+        headers.append("x-shelf-upload-encodings", HeaderValue::from_static("gzip"));
+        headers.append("x-shelf-upload-encodings", HeaderValue::from_static("zstd"));
+        assert!(header_supports_zstd(&headers));
     }
 }

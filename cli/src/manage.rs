@@ -84,7 +84,7 @@ pub fn change(server: &str, path: &str, change: SiteChange) -> Result<()> {
 
 pub fn delete(server: &str, path: &str) -> Result<()> {
     let (client, key) = connection(server)?;
-    let Some(site) = client.check_path(&key, path)? else {
+    let Some(site) = client.check_path(&key, path)?.site else {
         bail!("No Site at this path.");
     };
     show(&site);

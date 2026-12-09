@@ -22,24 +22,9 @@ pub fn run(server: &str, source: &Path, path: &str, yes: bool, allow_secrets: bo
         ui::dim("Upload cancelled.");
         return Ok(());
     }
-    ui::dim("Packing...");
-    let archive = pack::pack(&up)?;
-    let kind = match up.kind {
-        checks::Kind::File => SiteKind::File,
-        checks::Kind::Folder => SiteKind::Folder,
-    };
-    let files = match up.files.len() {
-        1 => "1 file".to_owned(),
-        n => format!("{n} files"),
-    };
-    ui::detail(format_args!(
-        "{files}, {} ({} packed).",
-        size(up.bytes),
-        size(archive.len() as u64)
-    ));
-    drop(up);
     let client = Client::new(server)?;
-    if let Some(site) = client.check_path(&key, path)? {
+    let status = client.check_path(&key, path)?;
+    if let Some(site) = status.site {
         ui::detail(format_args!(
             "Site {} is {}. Archived: {}.",
             site.path.escape_debug(),
@@ -59,8 +44,29 @@ pub fn run(server: &str, source: &Path, path: &str, yes: bool, allow_secrets: bo
             return Ok(());
         }
     }
+    let format = if status.supports_zstd {
+        pack::Format::Zstd
+    } else {
+        pack::Format::Gzip
+    };
+    ui::dim("Packing...");
+    let archive = pack::pack_as(&up, format)?;
+    let kind = match up.kind {
+        checks::Kind::File => SiteKind::File,
+        checks::Kind::Folder => SiteKind::Folder,
+    };
+    let files = match up.files.len() {
+        1 => "1 file".to_owned(),
+        n => format!("{n} files"),
+    };
+    ui::detail(format_args!(
+        "{files}, {} ({} packed).",
+        size(up.bytes),
+        size(archive.len() as u64)
+    ));
+    drop(up);
     ui::dim("Sending the archive and waiting for the server...");
-    let site = client.upload(&key, path, kind, archive)?;
+    let site = client.upload(&key, path, kind, format, archive)?;
     ui::ok(format_args!("Uploaded {}", site.url.escape_debug()));
     ui::detail(format_args!(
         "Visibility: {}. Archived: {}.",
