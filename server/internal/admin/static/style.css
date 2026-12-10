@@ -228,6 +228,9 @@ code {
 .site-path { color: var(--text); font-weight: 600; text-decoration: none; }
 .site-path:hover { color: var(--accent); }
 .small { font-size: 13px; }
+.site-name { font-weight: 600; }
+.site-name + .site-path { color: var(--muted); font-weight: 400; font-size: 13px; }
+.site-description { flex-basis: 100%; margin: 0; }
 
 .badge {
   font-size: 12px;

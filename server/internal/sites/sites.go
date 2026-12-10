@@ -38,15 +38,30 @@ const (
 )
 
 type Site struct {
-	ID         int64
-	Path       string
-	Kind       Kind
-	File       string // the file name of a one-file Site
-	Visibility Visibility
-	Archived   bool
-	UpdatedAt  time.Time // the last upload
+	ID          int64
+	Path        string
+	Kind        Kind
+	File        string // the file name of a one-file Site
+	Visibility  Visibility
+	Archived    bool
+	UpdatedAt   time.Time // the last upload
+	Name        string    // never empty; the path until the Owner changes it
+	Description string    // optional, one line
 
 	folder string
+}
+
+const siteColumns = `id, path, kind, file, folder, visibility, archived, updated_at, name, description`
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanSite(row scanner) (Site, error) {
+	var site Site
+	var updated int64
+	err := row.Scan(&site.ID, &site.Path, &site.Kind, &site.File, &site.folder, &site.Visibility,
+		&site.Archived, &updated, &site.Name, &site.Description)
+	site.UpdatedAt = time.Unix(updated, 0)
+	return site, err
 }
 
 // Sites keeps each Site's files in its own folder in dir. An upload goes into
@@ -81,37 +96,30 @@ func New(db *sql.DB, dataDir string) *Sites {
 
 // Get gives the Site at path, if there is one.
 func (s *Sites) Get(ctx context.Context, path string) (Site, bool, error) {
-	var site Site
-	var updated int64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, path, kind, file, folder, visibility, archived, updated_at FROM sites WHERE path = ?`, path).
-		Scan(&site.ID, &site.Path, &site.Kind, &site.File, &site.folder, &site.Visibility, &site.Archived, &updated)
+	site, err := scanSite(s.db.QueryRowContext(ctx, `SELECT `+siteColumns+` FROM sites WHERE path = ?`, path))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Site{}, false, nil
 	}
 	if err != nil {
 		return Site{}, false, err
 	}
-	site.UpdatedAt = time.Unix(updated, 0)
 	return site, true, nil
 }
 
 // List gives all Sites, the newest upload first.
 func (s *Sites) List(ctx context.Context) ([]Site, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, path, kind, file, folder, visibility, archived, updated_at FROM sites ORDER BY updated_at DESC, path`)
+		`SELECT `+siteColumns+` FROM sites ORDER BY updated_at DESC, path`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var list []Site
 	for rows.Next() {
-		var site Site
-		var updated int64
-		if err := rows.Scan(&site.ID, &site.Path, &site.Kind, &site.File, &site.folder, &site.Visibility, &site.Archived, &updated); err != nil {
+		site, err := scanSite(rows)
+		if err != nil {
 			return nil, err
 		}
-		site.UpdatedAt = time.Unix(updated, 0)
 		list = append(list, site)
 	}
 	return list, rows.Err()

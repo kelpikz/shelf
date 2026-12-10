@@ -87,19 +87,51 @@ pub enum Visibility {
     Unlisted,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SiteChange {
-    Visibility(Visibility),
-    Archived(bool),
+/// The settings to change. A None field stays the same and is not sent.
+#[derive(Clone, Default, Serialize)]
+pub struct SiteChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<Visibility>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 impl SiteChange {
-    fn matches(self, site: &Site) -> bool {
-        match self {
-            Self::Visibility(value) => site.visibility == value,
-            Self::Archived(value) => site.archived == value,
+    pub fn visibility(value: Visibility) -> Self {
+        Self {
+            visibility: Some(value),
+            ..Self::default()
         }
+    }
+
+    pub fn archived(value: bool) -> Self {
+        Self {
+            archived: Some(value),
+            ..Self::default()
+        }
+    }
+
+    /// The server trims the text; trim it here too, so the reply matches.
+    pub fn info(name: Option<String>, description: Option<String>) -> Self {
+        Self {
+            name: name.map(|s| s.trim().to_string()),
+            description: description.map(|s| s.trim().to_string()),
+            ..Self::default()
+        }
+    }
+
+    fn matches(&self, site: &Site) -> bool {
+        self.visibility.is_none_or(|v| site.visibility == v)
+            && self.archived.is_none_or(|v| site.archived == v)
+            && self.name.as_ref().is_none_or(|v| &site.name == v)
+            && self
+                .description
+                .as_ref()
+                .is_none_or(|v| &site.description == v)
     }
 }
 
@@ -122,6 +154,10 @@ pub struct Site {
     pub archived: bool,
     pub updated_at: i64,
     pub url: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 impl Site {

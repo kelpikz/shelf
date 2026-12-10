@@ -54,6 +54,16 @@ enum Command {
     Unarchive { path: String },
     /// Delete a Site and its files. Type its path to confirm.
     Delete { path: String },
+    /// Show or change the name and description of a Site
+    Info {
+        path: String,
+        /// A short name, for example "Koi pond". A new Site has its path as its name.
+        #[arg(long)]
+        name: Option<String>,
+        /// One line about the Site. An empty value clears it.
+        #[arg(long)]
+        description: Option<String>,
+    },
     /// Log in through the browser
     Login,
     /// Cancel the key and delete it from this computer
@@ -86,6 +96,12 @@ enum Command {
         /// Show found secrets as warnings, not errors
         #[arg(long)]
         allow_secrets: bool,
+        /// Set the name of the Site
+        #[arg(long)]
+        name: Option<String>,
+        /// Set the description of the Site
+        #[arg(long)]
+        description: Option<String>,
     },
     /// Show or change the settings of this CLI, for example the server
     Config {
@@ -136,17 +152,22 @@ fn run(server: &str, command: Command) -> Result<()> {
     match command {
         Command::List { all } => manage::list(server, all),
         Command::Public { path } => {
-            manage::change(server, &path, SiteChange::Visibility(Visibility::Public))
+            manage::change(server, &path, SiteChange::visibility(Visibility::Public))
         }
         Command::Unlisted { path } => {
-            manage::change(server, &path, SiteChange::Visibility(Visibility::Unlisted))
+            manage::change(server, &path, SiteChange::visibility(Visibility::Unlisted))
         }
         Command::Private { path } => {
-            manage::change(server, &path, SiteChange::Visibility(Visibility::Private))
+            manage::change(server, &path, SiteChange::visibility(Visibility::Private))
         }
-        Command::Archive { path } => manage::change(server, &path, SiteChange::Archived(true)),
-        Command::Unarchive { path } => manage::change(server, &path, SiteChange::Archived(false)),
+        Command::Archive { path } => manage::change(server, &path, SiteChange::archived(true)),
+        Command::Unarchive { path } => manage::change(server, &path, SiteChange::archived(false)),
         Command::Delete { path } => manage::delete(server, &path),
+        Command::Info {
+            path,
+            name,
+            description,
+        } => manage::info(server, &path, name, description),
         Command::Login => login(server),
         Command::Logout => logout(server),
         Command::Status => status(server),
@@ -160,7 +181,16 @@ fn run(server: &str, command: Command) -> Result<()> {
             path,
             yes,
             allow_secrets,
-        } => upload::run(server, &source, &path, yes, allow_secrets),
+            name,
+            description,
+        } => {
+            manage::check_name(name.as_deref())?; // before the upload, not after
+            let uploaded = upload::run(server, &source, &path, yes, allow_secrets)?;
+            if uploaded && (name.is_some() || description.is_some()) {
+                manage::info(server, &path, name, description)?;
+            }
+            Ok(())
+        }
         Command::Config { .. } => unreachable!("handled in main"),
     }
 }

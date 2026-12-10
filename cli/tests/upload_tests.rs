@@ -159,6 +159,53 @@ fn unlisted_command_sends_the_visibility() {
 }
 
 #[test]
+fn info_command_sends_name_and_description() {
+    let mut named = site("private", false);
+    named["name"] = json!("My notes");
+    named["description"] = json!("");
+    let server = Server::new(vec![reply(200, &named.to_string())]);
+    let result = server
+        .command()
+        .args(["info", "demo", "--name", " My notes ", "--description", ""])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", output(&result));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests[0].line, "PATCH /api/v1/sites/demo HTTP/1.1\r\n");
+    assert_eq!(requests[0].body, br#"{"name":"My notes","description":""}"#);
+    assert!(output(&result).contains("My notes"));
+}
+
+#[test]
+fn info_command_refuses_an_empty_name_without_a_request() {
+    let server = Server::new(vec![]);
+    let result = server
+        .command()
+        .args(["info", "demo", "--name", "  "])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(output(&result).contains("needs a name"));
+    assert!(server.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn list_shows_names_only_when_a_site_has_one() {
+    let mut named = site("public", false);
+    named["name"] = json!("My notes");
+    let server = Server::new(vec![reply(200, &json!([named]).to_string())]);
+    let result = server.command().arg("list").output().unwrap();
+    assert!(result.status.success(), "{}", output(&result));
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout).replace("\r\n", "\n"),
+        concat!(
+            "SITE  NAME      VISIBILITY  URL\n",
+            "demo  My notes  public      https://files.example.com/demo\n",
+        )
+    );
+}
+
+#[test]
 fn list_empty_has_no_table_header() {
     let server = Server::new(vec![reply(200, "[]")]);
     let result = server.command().arg("list").output().unwrap();

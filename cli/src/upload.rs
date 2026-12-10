@@ -8,7 +8,14 @@ use anyhow::{Context, Result, bail};
 use crate::client::{Client, SiteKind, Visibility};
 use crate::{checks, current_key, pack, report, size, ui};
 
-pub fn run(server: &str, source: &Path, path: &str, yes: bool, allow_secrets: bool) -> Result<()> {
+/// Gives true when the Site was uploaded, false when the Owner cancelled.
+pub fn run(
+    server: &str,
+    source: &Path,
+    path: &str,
+    yes: bool,
+    allow_secrets: bool,
+) -> Result<bool> {
     let Some(key) = current_key(server)? else {
         bail!("You are not logged in to {server}. Run: shelf login");
     };
@@ -20,7 +27,7 @@ pub fn run(server: &str, source: &Path, path: &str, yes: bool, allow_secrets: bo
     }
     if !up.warnings.is_empty() && !confirm("Continue with these warnings?", yes)? {
         ui::dim("Upload cancelled.");
-        return Ok(());
+        return Ok(false);
     }
     ui::dim("Packing...");
     let archive = pack::pack(&up)?;
@@ -56,7 +63,7 @@ pub fn run(server: &str, source: &Path, path: &str, yes: bool, allow_secrets: bo
         }
         if !confirm("Replace this Site?", yes)? {
             ui::dim("Upload cancelled.");
-            return Ok(());
+            return Ok(false);
         }
     }
     ui::dim("Sending the archive and waiting for the server...");
@@ -70,7 +77,7 @@ pub fn run(server: &str, source: &Path, path: &str, yes: bool, allow_secrets: bo
     if site.visibility != Visibility::Private {
         ui::warn("Browsers may still show old files from their cache.");
     }
-    Ok(())
+    Ok(true)
 }
 
 fn confirm(question: &str, yes: bool) -> Result<bool> {

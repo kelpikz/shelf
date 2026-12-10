@@ -103,11 +103,11 @@ func (s *Sites) installSite(ctx context.Context, upload *stagedUpload) (Site, er
 	}
 	now := s.Now().Unix()
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO sites (path, kind, file, folder, visibility, archived, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+		`INSERT INTO sites (path, kind, file, folder, visibility, archived, created_at, updated_at, name)
+		 VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
 		 ON CONFLICT (path) DO UPDATE SET kind = excluded.kind, file = excluded.file,
 		   folder = excluded.folder, updated_at = excluded.updated_at`,
-		upload.path, upload.kind, upload.file, upload.folder, Private, now, now)
+		upload.path, upload.kind, upload.file, upload.folder, Private, now, now, upload.path)
 	if err != nil {
 		return Site{}, err
 	}
