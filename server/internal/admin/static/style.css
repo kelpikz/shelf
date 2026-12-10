@@ -224,8 +224,8 @@ code {
 
 .site:first-child { border-top: 0; }
 
-.site-info { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.site-path { color: var(--text); font-weight: 600; text-decoration: none; }
+.site-info { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-width: 0; }
+.site-path { color: var(--text); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
 .site-path:hover { color: var(--accent); }
 .small { font-size: 13px; }
 .site-name { font-weight: 600; }
@@ -245,7 +245,34 @@ code {
 .badge-unlisted { color: var(--accent); border-color: var(--accent); border-style: dashed; }
 
 .site-actions { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 6px; }
-.site-actions form { margin: 0; }
+
+.site:has(> .menu) { flex-wrap: nowrap; }
+.menu { position: relative; margin-left: auto; flex-shrink: 0; }
+.menu > summary { list-style: none; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu-button { width: 32px; padding: 0; border-color: transparent; border-radius: 8px; color: var(--muted); }
+.menu-button svg { width: 16px; height: 16px; }
+.menu-button:hover, .menu[open] > .menu-button { color: var(--text); background: var(--bg); border-color: var(--border); }
+.menu-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 10;
+  min-width: 200px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.menu-panel form { margin: 0; }
+.menu-panel .btn { width: 100%; justify-content: flex-start; border-color: transparent; }
+.menu-panel .delete summary { color: var(--alert-text); }
+.menu-panel .delete form, .menu-panel .inline-form form { padding: 0 6px 6px; }
+.menu-panel input { width: 100%; box-sizing: border-box; }.site-actions form { margin: 0; }
 
 .delete summary, .inline-form summary { list-style: none; }
 .delete summary::-webkit-details-marker, .inline-form summary::-webkit-details-marker { display: none; }

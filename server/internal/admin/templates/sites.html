@@ -79,6 +79,7 @@
     </form>
   </section>
 </main>
+<script src="/static/menu.js" defer></script>
 {{end}}
 
 {{define "site"}}{{$csrf := .CSRF}}{{with .Site}}
@@ -90,9 +91,11 @@
     <span class="muted small">{{if eq .Kind "file"}}{{.File}} · {{end}}{{.UpdatedAt.UTC.Format "2 Jan 2006, 15:04"}} UTC</span>
     {{with .Description}}<p class="site-description muted small">{{.}}</p>{{end}}
   </div>
-  <div class="site-actions">
+  <details class="menu">
+  <summary class="btn btn-ghost btn-small menu-button" aria-label="Actions for /{{.Path}}"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="8" cy="13" r="1.5"/></svg></summary>
+  <div class="menu-panel">
     <details class="inline-form">
-      <summary class="btn btn-ghost btn-small">Edit</summary>
+      <summary class="btn btn-ghost btn-small">Edit name and description</summary>
       <form method="post" action="/sites/{{.Path}}/info">
         <input type="hidden" name="csrf" value="{{$csrf}}">
         <label>Name
@@ -129,5 +132,6 @@
       </form>
     </details>
   </div>
+  </details>
 </div>
 {{end}}{{end}}
