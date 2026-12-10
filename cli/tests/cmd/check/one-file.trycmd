@@ -10,7 +10,8 @@ A relative link in a one-file Site goes outside the Site.
 
 ```console
 $ shelf check page.html
-! page.html:1: other.html goes outside this Site. A Site with one file has no other files.
+! page.html: 1 link warning
+  page.html:1: other.html goes outside this Site. A Site with one file has no other files.
 ✓ 1 file, 31 bytes ([..] packed). Ready to upload.
 
 ```

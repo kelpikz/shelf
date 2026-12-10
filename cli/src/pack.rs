@@ -68,7 +68,7 @@ mod tests {
     #[test]
     fn pack_keeps_the_names_with_slashes_and_the_checked_bytes() {
         let dir = site();
-        let up = checks::check(dir.path(), false).unwrap();
+        let up = checks::check(dir.path(), false, false).unwrap();
         // A change after the checks does not get into the upload unchecked.
         fs::write(dir.path().join("index.html"), "changed").unwrap();
         let gz = pack(&up).unwrap();
@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn pack_stops_over_the_limit() {
         let dir = site();
-        let up = checks::check(dir.path(), false).unwrap();
+        let up = checks::check(dir.path(), false, false).unwrap();
         assert!(pack_with(&up, 10).is_err());
     }
 }

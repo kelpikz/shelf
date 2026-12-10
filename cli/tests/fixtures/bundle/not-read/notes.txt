@@ -1,0 +1,2 @@
+<img src="img/from-txt.png">
+<a href="from-txt.html">Text link</a>

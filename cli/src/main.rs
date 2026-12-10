@@ -1,3 +1,4 @@
+mod bundle;
 mod checks;
 mod client;
 mod config;
@@ -71,6 +72,12 @@ enum Command {
         /// Show found secrets as warnings, not errors
         #[arg(long)]
         allow_secrets: bool,
+        /// For an HTML page: only the page, not the local files that it links to
+        #[arg(long)]
+        only_file: bool,
+        /// Show all link warnings, not only the first 5 of each file
+        #[arg(long)]
+        verbose: bool,
     },
     /// Upload a file or a folder to a Site
     Upload {
@@ -84,6 +91,12 @@ enum Command {
         /// Show found secrets as warnings, not errors
         #[arg(long)]
         allow_secrets: bool,
+        /// For an HTML page: only the page, not the local files that it links to
+        #[arg(long)]
+        only_file: bool,
+        /// Show all link warnings, not only the first 5 of each file
+        #[arg(long)]
+        verbose: bool,
     },
     /// Show or change the settings of this CLI, for example the server
     Config {
@@ -149,13 +162,25 @@ fn run(server: &str, command: Command) -> Result<()> {
         Command::Check {
             path,
             allow_secrets,
-        } => check(&path, allow_secrets),
+            only_file,
+            verbose,
+        } => check(&path, allow_secrets, only_file, verbose),
         Command::Upload {
             source,
             path,
             yes,
             allow_secrets,
-        } => upload::run(server, &source, &path, yes, allow_secrets),
+            only_file,
+            verbose,
+        } => upload::run(
+            server,
+            &source,
+            &path,
+            yes,
+            allow_secrets,
+            only_file,
+            verbose,
+        ),
         Command::Config { .. } => unreachable!("handled in main"),
     }
 }
@@ -368,9 +393,9 @@ fn set_name(server: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn check(path: &Path, allow_secrets: bool) -> Result<()> {
-    let up = checks::check(path, allow_secrets)?;
-    report(&up);
+fn check(path: &Path, allow_secrets: bool, only_file: bool, verbose: bool) -> Result<()> {
+    let up = checks::check(path, allow_secrets, only_file)?;
+    report(&up, verbose);
     if !up.errors.is_empty() {
         bail!("Fix the errors before the upload.");
     }
@@ -387,16 +412,41 @@ fn check(path: &Path, allow_secrets: bool) -> Result<()> {
     Ok(())
 }
 
-/// Prints the result of the Upload checks.
-fn report(up: &checks::Upload) {
+/// Link warnings that show for each file, unless verbose.
+const SHOWN: usize = 5;
+
+/// Prints the result of the Upload checks. Link warnings are grouped by file.
+fn report(up: &checks::Upload, verbose: bool) {
     if !up.skipped.is_empty() {
         ui::dim("Not uploaded (dotfiles, node_modules, __MACOSX, and links):");
         for name in &up.skipped {
             ui::detail(name);
         }
     }
+    if up.bundle {
+        ui::dim("The page (sent as index.html) and the local files that it links to:");
+        for name in &up.files {
+            ui::detail(name);
+        }
+    }
     for w in &up.warnings {
         ui::warn(w);
+    }
+    // up.links is in the order of the files.
+    for group in up.links.chunk_by(|a, b| a.file == b.file) {
+        let n = group.len();
+        let s = if n == 1 { "" } else { "s" };
+        ui::warn(format_args!("{}: {n} link warning{s}", group[0].file));
+        let shown = if verbose { n } else { n.min(SHOWN) };
+        for w in &group[..shown] {
+            ui::detail(w);
+        }
+        if shown < n {
+            ui::detail(format_args!(
+                "and {} more. Use --verbose to show all.",
+                n - shown
+            ));
+        }
     }
     for e in &up.errors {
         ui::bad(e);

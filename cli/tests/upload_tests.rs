@@ -346,6 +346,114 @@ fn replacement_needs_confirmation_and_yes_preserves_the_displayed_state() {
     assert!(output(&result).contains("cache"));
 }
 
+/// (name, content) of each archive entry.
+fn archive(body: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(body));
+    archive
+        .entries()
+        .unwrap()
+        .map(|e| {
+            let mut e = e.unwrap();
+            let name = e.path().unwrap().to_string_lossy().into_owned();
+            let mut data = Vec::new();
+            e.read_to_end(&mut data).unwrap();
+            (name, data)
+        })
+        .collect()
+}
+
+fn archive_names(body: &[u8]) -> Vec<String> {
+    archive(body).into_iter().map(|(name, _)| name).collect()
+}
+
+fn basic() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bundle/basic")
+}
+
+#[test]
+fn check_finds_linked_files_for_a_bare_file_name() {
+    let result = Command::new(env!("CARGO_BIN_EXE_shelf"))
+        .current_dir(basic())
+        .args(["check", "page.html"])
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", output(&result));
+    assert!(output(&result).contains("6 files"), "{}", output(&result));
+}
+
+#[test]
+fn one_page_uploads_with_its_linked_files_after_a_yes() {
+    let page = basic().join("page.html");
+
+    // The list of files needs a yes; with no terminal, nothing is sent.
+    let server = Server::new(vec![]);
+    let result = server.run(&page, &[]);
+    assert!(!result.status.success());
+    assert!(output(&result).contains("--yes"), "{}", output(&result));
+    assert!(
+        output(&result).contains("img/logo.png"),
+        "{}",
+        output(&result)
+    );
+    assert!(server.requests.lock().unwrap().is_empty());
+
+    let mut folder = site("private", false);
+    folder["kind"] = json!("folder");
+    folder["file"] = json!("");
+    folder["url"] = json!("https://files.example.com/demo/");
+    let server = Server::new(vec![
+        reply(200, r#"{"taken":false,"site":null}"#),
+        reply(200, &folder.to_string()),
+    ]);
+    let result = server.run(&page, &["--yes"]);
+    assert!(result.status.success(), "{}", output(&result));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(
+        requests[1].line,
+        "PUT /api/v1/sites/demo?kind=folder HTTP/1.1\r\n"
+    );
+    let sent = archive(&requests[1].body);
+    let names: Vec<&str> = sent.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "css/site.css",
+            "favicon.ico",
+            "img/bg.png",
+            "img/logo.png",
+            "index.html",
+            "js/app.js"
+        ]
+    );
+    for (name, data) in &sent {
+        let source = if name == "index.html" {
+            "page.html"
+        } else {
+            name
+        };
+        assert_eq!(
+            *data,
+            std::fs::read(basic().join(source)).unwrap(),
+            "{name}"
+        );
+    }
+    drop(requests);
+
+    let server = Server::new(vec![
+        reply(200, r#"{"taken":false,"site":null}"#),
+        reply(200, &site("private", false).to_string()),
+    ]);
+    let result = server.run(&page, &["--yes", "--only-file"]);
+    assert!(result.status.success(), "{}", output(&result));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(
+        requests[1].line,
+        "PUT /api/v1/sites/demo?kind=file HTTP/1.1\r\n"
+    );
+    assert_eq!(archive_names(&requests[1].body), ["page.html"]);
+}
+
 #[test]
 fn warnings_and_hard_errors_stop_before_any_request() {
     let server = Server::new(vec![]);

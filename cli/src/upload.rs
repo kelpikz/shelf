@@ -8,17 +8,31 @@ use anyhow::{Context, Result, bail};
 use crate::client::{Client, SiteKind, Visibility};
 use crate::{checks, current_key, pack, report, size, ui};
 
-pub fn run(server: &str, source: &Path, path: &str, yes: bool, allow_secrets: bool) -> Result<()> {
+pub fn run(
+    server: &str,
+    source: &Path,
+    path: &str,
+    yes: bool,
+    allow_secrets: bool,
+    only_file: bool,
+    verbose: bool,
+) -> Result<()> {
     let Some(key) = current_key(server)? else {
         bail!("You are not logged in to {server}. Run: shelf login");
     };
     ui::dim("Checking files...");
-    let up = checks::check(source, allow_secrets)?;
-    report(&up);
+    let up = checks::check(source, allow_secrets, only_file)?;
+    report(&up, verbose);
     if !up.errors.is_empty() {
         bail!("Fix the errors before the upload.");
     }
-    if !up.warnings.is_empty() && !confirm("Continue with these warnings?", yes)? {
+    let warned = !up.warnings.is_empty() || !up.links.is_empty();
+    if warned && !confirm("Continue with these warnings?", yes)? {
+        ui::dim("Upload cancelled.");
+        return Ok(());
+    }
+    // The page can link to files that the Owner did not plan to publish.
+    if up.bundle && !confirm(&format!("Upload these {} files?", up.files.len()), yes)? {
         ui::dim("Upload cancelled.");
         return Ok(());
     }

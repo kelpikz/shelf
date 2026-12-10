@@ -3,6 +3,7 @@
 //! breaks. Warnings only: links that JavaScript makes are not seen.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::sync::LazyLock;
 
 use html5gum::{DefaultEmitter, Token, Tokenizer};
@@ -23,27 +24,126 @@ static CSS: LazyLock<Regex> = LazyLock::new(|| {
 static SCHEME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]*:").unwrap());
 
-/// Warnings for the links in the .html, .htm, and .css files of an upload.
-/// data[i] is the content of files[i]. one_file: the upload is one file, not a
-/// folder.
-pub fn check(files: &[String], data: &[Vec<u8>], one_file: bool) -> Vec<String> {
+/// A bad link: the file that holds it, its line, and the text.
+#[derive(Debug, Clone)]
+pub struct Warning {
+    pub file: String,
+    pub line: usize,
+    pub text: String,
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}:{}: {}", self.file, self.line, self.text)
+    }
+}
+
+/// Warnings for the links in the .html, .htm, and .css files of an upload,
+/// in the order of the files, then the links. data[i] is the content of
+/// files[i]. one_file: the upload is one file, not a folder.
+pub fn check(files: &[String], data: &[Vec<u8>], one_file: bool) -> Vec<Warning> {
     let names: HashSet<&str> = files.iter().map(String::as_str).collect();
     let mut warnings = Vec::new();
     for (f, data) in files.iter().zip(data) {
-        let ext = f.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-        let text = String::from_utf8_lossy(data);
-        let links = match ext.as_deref() {
-            Some("html" | "htm") => html_links(&text),
-            Some("css") => css_links(&text, 1),
-            _ => continue,
-        };
-        for (line, link) in links {
-            if let Some(p) = problem(f, &link, &names, one_file) {
-                warnings.push(format!("{f}:{line}: {p}"));
+        for (line, link) in links_in(f, data) {
+            if let Some(text) = problem(f, &link, &names, one_file) {
+                warnings.push(Warning {
+                    file: f.clone(),
+                    line,
+                    text,
+                });
             }
         }
     }
     warnings
+}
+
+/// The file has links that the checks read: .html, .htm, or .css.
+pub(crate) fn has_links(file: &str) -> bool {
+    matches!(ext(file).as_deref(), Some("html" | "htm" | "css"))
+}
+
+/// (line, link) for each link in the file; none if it is not HTML or CSS.
+pub(crate) fn links_in(file: &str, data: &[u8]) -> Vec<(usize, String)> {
+    let text = String::from_utf8_lossy(data);
+    match ext(file).as_deref() {
+        Some("html" | "htm") => html_links(&text),
+        Some("css") => css_links(&text, 1),
+        _ => Vec::new(),
+    }
+}
+
+fn ext(file: &str) -> Option<String> {
+    file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())
+}
+
+/// Where a link goes, before a file lookup.
+pub(crate) enum Local {
+    /// Not a local file: empty, "#top", "?page=2", "//host", or "https:".
+    None,
+    /// Starts with "/".
+    Root,
+    /// Goes above the top of the Site.
+    Above,
+    /// The path from the top of the Site, decoded, without "?" or "#".
+    Path(String),
+}
+
+/// Where `link` in the file `from` goes.
+pub(crate) fn local(from: &str, link: &str) -> Local {
+    let link = link.trim(); // as the URL parser does
+    if link.is_empty() || link.starts_with('#') || link.starts_with("//") || SCHEME.is_match(link) {
+        return Local::None;
+    }
+    if link.starts_with('/') {
+        return Local::Root;
+    }
+    let path = link.split(['?', '#']).next().unwrap_or_default();
+    if path.is_empty() {
+        return Local::None; // "?page=2" is this page
+    }
+    match resolve(from, &decode(path)) {
+        Some(target) => Local::Path(target),
+        None => Local::Above,
+    }
+}
+
+pub(crate) enum Problem<'a> {
+    Root,
+    Outside,
+    Above,
+    Folder,
+    /// The exact name of the file.
+    Case(&'a str),
+    Missing,
+    /// A dotfile, node_modules, or __MACOSX.
+    NotSent,
+    Symlink,
+}
+
+/// The warning text for a bad link.
+pub(crate) fn message(link: &str, problem: &Problem) -> String {
+    let link = link.trim();
+    match problem {
+        Problem::Root => {
+            format!("{link} starts with \"/\". It goes to the top of the domain, not to this Site.")
+        }
+        Problem::Outside => {
+            format!("{link} goes outside this Site. A Site with one file has no other files.")
+        }
+        Problem::Above => format!("{link} goes above the top of the Site."),
+        Problem::Folder => {
+            format!("{link} goes to a folder. Add \"/\" at the end of the folder name.")
+        }
+        Problem::Case(f) => {
+            format!("{link} is not in the upload. The file is {f}: the case is different.")
+        }
+        Problem::Missing => format!("{link} is not in the upload."),
+        Problem::NotSent => format!(
+            "{link} is not uploaded. Dotfiles, node_modules, and __MACOSX stay on this computer."
+        ),
+        Problem::Symlink => format!("{link} goes through a symlink. Symlinks are not uploaded."),
+    }
 }
 
 /// (line, link) for each src and href, and each url(...) in a <style> block.
@@ -137,28 +237,14 @@ impl LineNumbers {
 
 /// The warning for one link in the file `from`, or None.
 fn problem(from: &str, link: &str, files: &HashSet<&str>, one_file: bool) -> Option<String> {
-    let link = link.trim(); // as the URL parser does
-    if link.is_empty() || link.starts_with('#') || link.starts_with("//") || SCHEME.is_match(link) {
-        return None;
-    }
-    if link.starts_with('/') {
-        return Some(format!(
-            "{link} starts with \"/\". It goes to the top of the domain, not to this Site."
-        ));
-    }
-    let path = link.split(['?', '#']).next().unwrap_or_default();
-    if path.is_empty() {
-        return None; // "?page=2" is this page
-    }
-    // A one-file Site is at /site, with no "/" at the end, so a relative link
-    // starts from the top of the domain.
-    if one_file {
-        return Some(format!(
-            "{link} goes outside this Site. A Site with one file has no other files."
-        ));
-    }
-    let Some(target) = resolve(from, &decode(path)) else {
-        return Some(format!("{link} goes above the top of the Site."));
+    let target = match local(from, link) {
+        Local::None => return None,
+        Local::Root => return Some(message(link, &Problem::Root)),
+        // A one-file Site is at /site, with no "/" at the end, so a relative
+        // link starts from the top of the domain.
+        _ if one_file => return Some(message(link, &Problem::Outside)),
+        Local::Above => return Some(message(link, &Problem::Above)),
+        Local::Path(target) => target,
     };
     if files.contains(target.as_str()) {
         return None;
@@ -166,17 +252,14 @@ fn problem(from: &str, link: &str, files: &HashSet<&str>, one_file: bool) -> Opt
     // Only the top of the Site redirects /site to /site/. For /site/about the
     // server finds no file.
     if files.contains(format!("{target}/index.html").as_str()) {
-        return Some(format!(
-            "{link} goes to a folder. Add \"/\" at the end of the folder name."
-        ));
+        return Some(message(link, &Problem::Folder));
     }
     // On Windows the browser finds Photo.png for photo.png; the server does not.
-    match files.iter().find(|f| f.eq_ignore_ascii_case(&target)) {
-        Some(f) => Some(format!(
-            "{link} is not in the upload. The file is {f}: the case is different."
-        )),
-        None => Some(format!("{link} is not in the upload.")),
-    }
+    let problem = match files.iter().find(|f| f.eq_ignore_ascii_case(&target)) {
+        Some(f) => Problem::Case(f),
+        None => Problem::Missing,
+    };
+    Some(message(link, &problem))
 }
 
 /// The file that `link` in the file `from` points to, from the root. A link to
