@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/kelpikz/shelf/server/internal/assets"
 	"github.com/kelpikz/shelf/server/internal/auth"
 )
 
@@ -17,7 +18,7 @@ var codeErrors = map[error]string{
 func (a *App) cliApprovePage(w http.ResponseWriter, r *http.Request) {
 	sess, ok := a.session(w, r)
 	if !ok {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		assets.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
 	a.render(w, http.StatusOK, "cli.html", map[string]any{"Step": "code", "CSRF": sess.CSRF})
@@ -95,14 +96,14 @@ func (a *App) updateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _, err = a.CLI.UpdateKey(r.Context(), id, ch) // an unknown id was cancelled; the list no longer has it
 	if errors.Is(err, auth.ErrBadName) {
-		http.Redirect(w, r, "/?error=name", http.StatusSeeOther)
+		assets.Redirect(w, r, "/?error=name", http.StatusSeeOther)
 		return
 	}
 	if err != nil {
 		a.serverError(w, err)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	assets.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 // revokeKey cancels one CLI key from the "CLI keys" list.
@@ -119,5 +120,5 @@ func (a *App) revokeKey(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, err)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	assets.Redirect(w, r, "/", http.StatusSeeOther)
 }

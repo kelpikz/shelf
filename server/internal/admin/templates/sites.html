@@ -4,11 +4,11 @@
 <header class="topbar">
   <div class="brand">{{template "logo"}}<span>shelf</span><span class="tag">Admin</span></div>
   <div class="who">
-    {{with .Session.Profile.AvatarURL}}<img class="avatar" src="{{.}}" alt="" width="28" height="28">{{end}}
+    {{with .Session.Profile.AvatarURL}}<img class="avatar" src="{{avatarURL .}}" alt="" width="28" height="28">{{end}}
     <span>{{.Session.Profile.DisplayName}}</span>
     <form method="post" action="/logout">
       <input type="hidden" name="csrf" value="{{.Session.CSRF}}">
-      <button class="btn btn-ghost btn-small" type="submit">Log out</button>
+      <button class="btn btn-ghost btn-small">Log out</button>
     </form>
   </div>
 </header>
@@ -75,7 +75,7 @@
     </div>
     <form method="post" action="/logout-all">
       <input type="hidden" name="csrf" value="{{.Session.CSRF}}">
-      <button class="btn btn-ghost btn-small" type="submit">Log out all</button>
+      <button class="btn btn-ghost btn-small">Log out all</button>
     </form>
   </section>
 </main>
@@ -86,7 +86,7 @@
   <div class="site-info">
     <strong class="site-name">{{.Name}}</strong>
     <a class="site-path" href="{{$.FilesURL}}{{if or .Archived (eq .Visibility "private")}}/_shelf/login?return={{.URL}}{{else}}{{.URL}}{{end}}">/{{.Path}}</a>
-    <span class="badge {{if eq .Visibility "public"}}badge-public{{else if eq .Visibility "unlisted"}}badge-unlisted{{end}}">{{if eq .Visibility "public"}}Public{{else if eq .Visibility "unlisted"}}Unlisted{{else}}Private{{end}}</span>
+    <span class="badge{{if eq .Visibility "public"}} badge-public{{else if eq .Visibility "unlisted"}} badge-unlisted{{end}}">{{if eq .Visibility "public"}}Public{{else if eq .Visibility "unlisted"}}Unlisted{{else}}Private{{end}}</span>
     <span class="muted small">{{if eq .Kind "file"}}{{.File}} · {{end}}{{.UpdatedAt.UTC.Format "2 Jan 2006, 15:04"}} UTC</span>
     {{with .Description}}<p class="site-description muted small">{{.}}</p>{{end}}
   </div>

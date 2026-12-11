@@ -3,10 +3,12 @@ package admin
 import (
 	"net/http"
 
+	"github.com/kelpikz/shelf/server/internal/assets"
 	"github.com/kelpikz/shelf/server/internal/auth"
 )
 
-// securityHeaders applies to every admin response.
+// securityHeaders applies to every admin response. Cache-Control defaults to
+// no-store; public embedded assets under /static/ set their own Cache-Control.
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -53,7 +55,7 @@ func sameOrigin(r *http.Request, adminOrigin string) bool {
 func (a *App) checkPost(w http.ResponseWriter, r *http.Request) (token string, ok bool) {
 	sess, ok := a.session(w, r)
 	if !ok {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		assets.Redirect(w, r, "/login", http.StatusSeeOther)
 		return "", false
 	}
 	if !sameOrigin(r, a.AdminURL) || !auth.Equal(r.PostFormValue("csrf"), sess.CSRF) {

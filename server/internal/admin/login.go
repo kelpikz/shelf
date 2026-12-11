@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/kelpikz/shelf/server/internal/assets"
 	"github.com/kelpikz/shelf/server/internal/auth"
 )
 
@@ -17,7 +18,7 @@ var loginErrors = map[string]string{
 
 func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.session(w, r); ok {
-		http.Redirect(w, r, viewContinuation(r), http.StatusSeeOther)
+		assets.Redirect(w, r, viewContinuation(r), http.StatusSeeOther)
 		return
 	}
 	a.render(w, http.StatusOK, "login.html", map[string]any{"Error": loginErrors[r.URL.Query().Get("error")]})
@@ -36,7 +37,7 @@ func (a *App) startLogin(w http.ResponseWriter, r *http.Request) {
 		Name: loginCookie, Value: state + "." + verifier, Path: "/",
 		MaxAge: 600, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
-	http.Redirect(w, r, a.Provider.LoginURL(state, verifier), http.StatusFound)
+	assets.Redirect(w, r, a.Provider.LoginURL(state, verifier), http.StatusFound)
 }
 
 func (a *App) finishLogin(w http.ResponseWriter, r *http.Request) {
@@ -49,25 +50,25 @@ func (a *App) finishLogin(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 
 	if q.Get("error") == "access_denied" {
-		http.Redirect(w, r, "/login?error=cancelled", http.StatusSeeOther)
+		assets.Redirect(w, r, "/login?error=cancelled", http.StatusSeeOther)
 		return
 	}
 
 	c, err := r.Cookie(loginCookie)
 	if err != nil {
-		http.Redirect(w, r, "/login?error=failed", http.StatusSeeOther)
+		assets.Redirect(w, r, "/login?error=failed", http.StatusSeeOther)
 		return
 	}
 	state, verifier, _ := strings.Cut(c.Value, ".")
 	if !auth.Equal(state, q.Get("state")) || q.Get("code") == "" {
-		http.Redirect(w, r, "/login?error=failed", http.StatusSeeOther)
+		assets.Redirect(w, r, "/login?error=failed", http.StatusSeeOther)
 		return
 	}
 
 	id, err := a.Provider.Finish(r.Context(), q.Get("code"), verifier)
 	if err != nil {
 		log.Printf("login: %v", err)
-		http.Redirect(w, r, "/login?error=failed", http.StatusSeeOther)
+		assets.Redirect(w, r, "/login?error=failed", http.StatusSeeOther)
 		return
 	}
 
@@ -94,7 +95,7 @@ func (a *App) finishLogin(w http.ResponseWriter, r *http.Request) {
 	log.Printf("login: owner %s", id.Login)
 	next := viewContinuation(r)
 	clearCookie(w, viewNextCookie)
-	http.Redirect(w, r, next, http.StatusSeeOther)
+	assets.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (a *App) logout(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +108,7 @@ func (a *App) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clearCookie(w, sessionCookie)
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
+	assets.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
 // logoutAll ends the Admin page session in every browser, this one too.
@@ -122,5 +123,5 @@ func (a *App) logoutAll(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("logout-all: ended %d sessions", n)
 	clearCookie(w, sessionCookie)
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
+	assets.Redirect(w, r, "/login", http.StatusSeeOther)
 }

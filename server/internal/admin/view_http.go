@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/kelpikz/shelf/server/internal/assets"
 	"github.com/kelpikz/shelf/server/internal/auth"
 )
 
@@ -30,7 +31,7 @@ func (a *App) requireViewSession(w http.ResponseWriter, r *http.Request, q url.V
 			Name: viewNextCookie, Value: url.QueryEscape(q.Encode()), Path: "/", MaxAge: 600,
 			Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		})
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		assets.Redirect(w, r, "/login", http.StatusSeeOther)
 		return "", false
 	}
 	c, _ := r.Cookie(sessionCookie)
@@ -39,7 +40,7 @@ func (a *App) requireViewSession(w http.ResponseWriter, r *http.Request, q url.V
 
 func (a *App) redirectToView(w http.ResponseWriter, r *http.Request, q url.Values, code string) {
 	q.Set("code", code)
-	http.Redirect(w, r, a.FilesURL+"/_shelf/view?"+q.Encode(), http.StatusSeeOther)
+	assets.Redirect(w, r, a.FilesURL+"/_shelf/view?"+q.Encode(), http.StatusSeeOther)
 }
 
 func viewContinuation(r *http.Request) string {

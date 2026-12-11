@@ -10,8 +10,10 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
+	"github.com/kelpikz/shelf/server/internal/assets"
 	"github.com/kelpikz/shelf/server/internal/auth"
 	"github.com/kelpikz/shelf/server/internal/sites"
 )
@@ -26,16 +28,21 @@ type Serving struct {
 	Sessions *auth.Sessions
 
 	pages  map[string]*template.Template
-	static http.Handler
+	static *assets.Bundle
+	etags  *etagCache
 }
 
 func New(s *sites.Sites, sessions *auth.Sessions, adminURL, filesURL string) *Serving {
-	sv := &Serving{Sites: s, Sessions: sessions, AdminURL: adminURL, FilesURL: filesURL, pages: map[string]*template.Template{}}
-	for _, name := range []string{"index.html", "notfound.html"} {
-		sv.pages[name] = template.Must(template.ParseFS(files, "templates/base.html", "templates/"+name))
+	staticFS, _ := fs.Sub(files, "static")
+	bundle := assets.MustBundle(staticFS, "/_shelf/")
+	funcs := template.FuncMap{"asset": bundle.URL}
+	sv := &Serving{
+		Sites: s, Sessions: sessions, AdminURL: adminURL, FilesURL: filesURL,
+		pages: map[string]*template.Template{}, static: bundle, etags: newETagCache(defaultETagCacheSize),
 	}
-	static, _ := fs.Sub(files, "static")
-	sv.static = http.StripPrefix("/_shelf/", http.FileServerFS(static))
+	for _, name := range []string{"index.html", "notfound.html"} {
+		sv.pages[name] = template.Must(template.New("").Funcs(funcs).ParseFS(files, "templates/base.html", "templates/"+name))
+	}
 	return sv
 }
 
@@ -46,18 +53,13 @@ func (s *Serving) Handler() http.Handler {
 	mux.HandleFunc("GET /_shelf/login", s.viewLogin)
 	mux.HandleFunc("GET /_shelf/view", s.finishView)
 	// Site paths never have "_", so a Site cannot take these addresses.
-	mux.HandleFunc("GET /_shelf/", s.staticFile)
+	mux.Handle("GET /_shelf/", s.static)
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("GET /", s.site)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		mux.ServeHTTP(w, r)
 	})
-}
-
-func (s *Serving) staticFile(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-cache")
-	s.static.ServeHTTP(w, r)
 }
 
 // site serves a file of a Site. A replace deletes the old folder. If that
@@ -109,9 +111,14 @@ func (s *Serving) serveSite(w http.ResponseWriter, r *http.Request) (again bool)
 		return false
 	}
 	// Last-Modified has whole seconds only, so two uploads in one second
-	// share it. The ETag changes with each upload, and browsers check it
-	// first.
-	w.Header().Set("ETag", `"`+site.Version()+`"`)
+	// share it. The per-file content hash ETag changes when a file changes
+	// and stays stable across re-uploads for unchanged files.
+	etag, err := s.etags.get(site.Version(), name, f)
+	if err != nil {
+		s.serverError(w, err)
+		return false
+	}
+	w.Header().Set("ETag", etag)
 	// The upload time, not the file time from the Owner's PC. An old file
 	// time makes browsers keep a new upload for a long time.
 	http.ServeContent(w, r, name, site.UpdatedAt, f)
@@ -146,7 +153,7 @@ func redirect(w http.ResponseWriter, r *http.Request, to string) {
 		to += "?" + r.URL.RawQuery
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, to, http.StatusFound)
+	assets.Redirect(w, r, to, http.StatusFound)
 }
 
 // notFound is the one page for a missing, archived, or Private Site.
@@ -166,12 +173,14 @@ func (s *Serving) render(w http.ResponseWriter, r *http.Request, status int, pag
 		s.serverError(w, err)
 		return
 	}
+	out := assets.CompactHTML(buf.Bytes())
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Length", strconv.Itoa(len(out)))
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	w.WriteHeader(status)
-	buf.WriteTo(w)
+	w.Write(out)
 }
 
 func (s *Serving) serverError(w http.ResponseWriter, err error) {
