@@ -2,6 +2,7 @@ package admin
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 
@@ -13,6 +14,7 @@ var siteErrors = map[string]string{
 	"confirm": "Nothing was deleted. Type the path exactly to delete a Site.",
 	"gone":    "That Site does not exist any more.",
 	"name":    "The name did not change. " + auth.BadNameMessage,
+	"info":    fmt.Sprintf("Nothing was saved. A Site needs a name of 1 to %d characters. A description has at most %d. Each is one line.", sites.MaxName, sites.MaxDescription),
 }
 
 // siteAction runs one button of the Admin page on one Site.
@@ -33,6 +35,13 @@ func (a *App) siteAction(w http.ResponseWriter, r *http.Request) {
 		err = a.Sites.SetArchived(ctx, path, true)
 	case "unarchive":
 		err = a.Sites.SetArchived(ctx, path, false)
+	case "info":
+		name, description := r.PostFormValue("name"), r.PostFormValue("description")
+		_, err = a.Sites.Change(ctx, path, sites.Changes{Name: &name, Description: &description})
+		if errors.Is(err, sites.ErrBadChange) {
+			http.Redirect(w, r, "/?error=info", http.StatusSeeOther)
+			return
+		}
 	case "delete":
 		// The Owner types the path to confirm.
 		if r.PostFormValue("confirm") != path {

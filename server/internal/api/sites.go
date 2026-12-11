@@ -11,18 +11,21 @@ import (
 
 // siteResponse keeps storage folder names out of the public API.
 type siteResponse struct {
-	Path       string           `json:"path"`
-	Kind       sites.Kind       `json:"kind"`
-	File       string           `json:"file"`
-	Visibility sites.Visibility `json:"visibility"`
-	Archived   bool             `json:"archived"`
-	UpdatedAt  int64            `json:"updated_at"`
-	URL        string           `json:"url"`
+	Path        string           `json:"path"`
+	Kind        sites.Kind       `json:"kind"`
+	File        string           `json:"file"`
+	Visibility  sites.Visibility `json:"visibility"`
+	Archived    bool             `json:"archived"`
+	UpdatedAt   int64            `json:"updated_at"`
+	URL         string           `json:"url"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
 }
 
 func (a *API) siteResponse(s sites.Site) siteResponse {
 	return siteResponse{Path: s.Path, Kind: s.Kind, File: s.File, Visibility: s.Visibility,
-		Archived: s.Archived, UpdatedAt: s.UpdatedAt.Unix(), URL: a.FilesURL + s.URL()}
+		Archived: s.Archived, UpdatedAt: s.UpdatedAt.Unix(), URL: a.FilesURL + s.URL(),
+		Name: s.Name, Description: s.Description}
 }
 
 func (a *API) checkPath(w http.ResponseWriter, r *http.Request) {

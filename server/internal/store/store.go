@@ -3,9 +3,13 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -67,12 +71,23 @@ CREATE TABLE IF NOT EXISTS cli_keys (
 );
 `
 
+// migrations change the tables made by schema. Never edit or reorder a
+// step; append a new one. PRAGMA user_version holds the count of steps run.
+var migrations = []string{
+	`ALTER TABLE sites ADD COLUMN name TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE sites ADD COLUMN description TEXT NOT NULL DEFAULT '';
+	 UPDATE sites SET name = path;`,
+}
+
 // Open opens (or creates) shelf.db in dataDir.
 func Open(dataDir string) (*sql.DB, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
 	}
-	dsn := "file:" + filepath.Join(dataDir, "shelf.db") +
+	file := filepath.Join(dataDir, "shelf.db")
+	_, statErr := os.Stat(file)
+	isNew := errors.Is(statErr, fs.ErrNotExist)
+	dsn := "file:" + file +
 		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -82,5 +97,46 @@ func Open(dataDir string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("create tables: %w", err)
 	}
+	if err := migrate(db, file, isNew); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return db, nil
+}
+
+// migrate runs the pending migrations. On a database with data, it first
+// writes a backup next to it, and stops if the backup fails.
+func migrate(db *sql.DB, file string, isNew bool) error {
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version >= len(migrations) {
+		return nil
+	}
+	if !isNew {
+		backup := fmt.Sprintf("%s.bak-%d", file, time.Now().Unix())
+		if _, err := db.Exec(`VACUUM INTO ?`, backup); err != nil {
+			return fmt.Errorf("backup before migration failed, nothing changed: %w", err)
+		}
+		log.Printf("store: backup %s before migration", backup)
+	}
+	for i := version; i < len(migrations); i++ {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(migrations[i]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+	}
+	return nil
 }
