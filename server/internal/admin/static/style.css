@@ -228,9 +228,15 @@ code {
 .site-path { color: var(--text); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
 .site-path:hover { color: var(--accent); }
 .small { font-size: 13px; }
-.site-name { font-weight: 600; }
-.site-name + .site-path { color: var(--muted); font-weight: 400; font-size: 13px; }
-.site-description { flex-basis: 100%; margin: 0; }
+
+.site:has(> .menu) .site-info { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 2px; flex: 1; }
+.site-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.site-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-meta { display: flex; flex-wrap: wrap; align-items: center; }
+.site-meta > * + *::before { content: "·"; margin: 0 6px; color: var(--muted); }
+.site-meta .site-path { color: var(--muted); font-weight: 400; }
+.site-meta .site-path:hover { color: var(--accent); }
+.site-description { margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .badge {
   font-size: 12px;
@@ -258,7 +264,8 @@ code {
   right: 0;
   top: calc(100% + 6px);
   z-index: 10;
-  min-width: 200px;
+  min-width: 190px;
+  white-space: nowrap;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -269,36 +276,33 @@ code {
   box-shadow: var(--shadow);
 }
 .menu-panel form { margin: 0; }
-.menu-panel .btn { width: 100%; justify-content: flex-start; border-color: transparent; }
-.menu-panel .delete summary { color: var(--alert-text); }
-.menu-panel .delete form, .menu-panel .inline-form form { padding: 0 6px 6px; }
-.menu-panel input { width: 100%; box-sizing: border-box; }.site-actions form { margin: 0; }
+.menu-panel .btn { width: 100%; justify-content: flex-start; border-color: transparent; font-weight: 500; }
+.menu-panel hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
+.menu-panel .menu-danger { color: var(--alert-text); }
+.menu-panel .menu-danger:hover { background: var(--alert-bg); }
+.site-actions form { margin: 0; }
 
-.delete summary, .inline-form summary { list-style: none; }
-.delete summary::-webkit-details-marker, .inline-form summary::-webkit-details-marker { display: none; }
-.delete[open] summary, .inline-form[open] summary { background: var(--bg); }
+/* Modal */
 
-.delete form, .inline-form form {
-  margin-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.delete input, .inline-form input {
-  display: block;
-  margin-top: 4px;
-  height: 32px;
-  padding: 0 10px;
-  font: inherit;
+.modal {
+  width: min(440px, calc(100vw - 32px));
+  padding: 0;
   color: var(--text);
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.35);
 }
+.modal::backdrop { background: rgb(0 0 0 / 0.5); backdrop-filter: blur(2px); }
+.modal form { margin: 0; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+.modal header { display: flex; flex-direction: column; gap: 4px; }
+.modal footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.field .text-input { width: 100%; font-weight: 400; }
+textarea.text-input { height: auto; padding: 10px 12px; resize: vertical; line-height: 1.4; }
+.count { align-self: flex-end; font-weight: 400; }
 
-.btn-danger { background: var(--alert-text); color: #fff; }
+.btn-danger { background: var(--alert-text); color: var(--card); }
 .btn-danger:hover { opacity: 0.9; }
 
 /* CLI approval */
