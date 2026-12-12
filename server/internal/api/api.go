@@ -6,6 +6,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -92,10 +95,23 @@ func (a *API) poll(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	status, key, err := a.CLI.Poll(r.Context(), req.DeviceCode)
+	waitSec := parsePollWait(r)
+	var (
+		status auth.PollStatus
+		key    auth.NewKey
+		err    error
+	)
+	if waitSec > 0 {
+		status, key, err = a.CLI.PollLong(r.Context(), req.DeviceCode, time.Duration(waitSec)*time.Second)
+	} else {
+		status, key, err = a.CLI.Poll(r.Context(), req.DeviceCode)
+	}
 	if err != nil {
 		serverError(w, err)
 		return
+	}
+	if waitSec > 0 {
+		w.Header().Set("Preference-Applied", "wait="+strconv.Itoa(waitSec))
 	}
 	resp := map[string]any{"status": string(status)}
 	if key.Key != "" {
@@ -104,6 +120,47 @@ func (a *API) poll(w http.ResponseWriter, r *http.Request) {
 		resp["expires_at"] = key.ExpiresAt.Unix()
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// parsePollWait reads optional RFC 7240 "Prefer: wait=<seconds>" or "?wait=<seconds>",
+// clamped to 0..auth.MaxPollWait in whole seconds.
+func parsePollWait(r *http.Request) int {
+	maxSec := int(auth.MaxPollWait / time.Second)
+	for _, header := range r.Header.Values("Prefer") {
+		for _, item := range strings.Split(header, ",") {
+			pref, _, _ := strings.Cut(item, ";")
+			name, val, ok := strings.Cut(pref, "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(name), "wait") {
+				continue
+			}
+			val = strings.Trim(strings.TrimSpace(val), `"`)
+			if secs, ok := parseWaitSeconds(val, maxSec); ok {
+				return secs
+			}
+		}
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("wait")); raw != "" {
+		if secs, ok := parseWaitSeconds(raw, maxSec); ok {
+			return secs
+		}
+	}
+	return 0
+}
+
+func parseWaitSeconds(raw string, maxSec int) (int, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n > maxSec {
+		return maxSec, true
+	}
+	return n, true
 }
 
 func (a *API) logout(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +174,7 @@ func (a *API) logout(w http.ResponseWriter, r *http.Request) {
 // keyInfo describes the key that sends the request. A cancelled or ended key
 // gets 401.
 func (a *API) keyInfo(w http.ResponseWriter, r *http.Request) {
-	writeKey(w, keyFrom(r.Context()))
+	writeConditionalJSON(w, r, keyResponse(keyFrom(r.Context())))
 }
 
 // updateKey changes the key that sends the request. Only the KeyChanges
@@ -140,11 +197,16 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "The key is not valid. Log in with: shelf login")
 		return
 	}
-	writeKey(w, key)
+	writeJSON(w, http.StatusOK, keyResponse(key))
 }
 
-func writeKey(w http.ResponseWriter, key auth.Key) {
-	writeJSON(w, http.StatusOK, map[string]any{"device_name": key.DeviceName, "expires_at": key.ExpiresAt.Unix()})
+type cliKeyResponse struct {
+	DeviceName string `json:"device_name"`
+	ExpiresAt  int64  `json:"expires_at"`
+}
+
+func keyResponse(key auth.Key) cliKeyResponse {
+	return cliKeyResponse{DeviceName: key.DeviceName, ExpiresAt: key.ExpiresAt.Unix()}
 }
 
 type keyCtx struct{}
@@ -218,9 +280,90 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		log.Printf("api: marshal: %v", err)
+		b = []byte(`{"error":{"code":"server_error","message":"Something went wrong."}}`)
+		status = http.StatusInternalServerError
+	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+	w.Write(b)
+}
+
+// writeConditionalJSON writes a compact JSON response with a strong ETag and
+// answers 304 Not Modified (0 body bytes) when If-None-Match matches.
+func writeConditionalJSON(w http.ResponseWriter, r *http.Request, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	sum := sha256.Sum256(b)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && ifNoneMatch(r.Header.Values("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		w.Write(b)
+	}
+}
+
+// ifNoneMatch evaluates If-None-Match per RFC 9110 section 13.1.2 (weak comparison).
+func ifNoneMatch(headers []string, etag string) bool {
+	target := strings.TrimPrefix(etag, "W/")
+	for _, h := range headers {
+		s := h
+		for {
+			s = strings.TrimLeft(s, ", \t")
+			if s == "" {
+				break
+			}
+			if s[0] == '*' {
+				rest := strings.TrimSpace(s[1:])
+				if rest == "" || rest[0] == ',' {
+					return true
+				}
+				break
+			}
+			tag, rest, ok := scanETag(s)
+			if !ok {
+				break
+			}
+			if strings.TrimPrefix(tag, "W/") == target {
+				return true
+			}
+			s = strings.TrimSpace(rest)
+			if s == "" || s[0] != ',' {
+				break
+			}
+			s = s[1:]
+		}
+	}
+	return false
+}
+
+// scanETag reads one entity-tag (optional W/ prefix + quoted string) from s.
+func scanETag(s string) (tag, rest string, ok bool) {
+	start := 0
+	if strings.HasPrefix(s, "W/") {
+		start = 2
+	}
+	if start >= len(s) || s[start] != '"' {
+		return "", "", false
+	}
+	end := strings.IndexByte(s[start+1:], '"')
+	if end < 0 {
+		return "", "", false
+	}
+	end += start + 2
+	return s[:end], s[end:], true
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {

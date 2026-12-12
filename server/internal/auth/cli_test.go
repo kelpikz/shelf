@@ -296,3 +296,172 @@ func TestUpdateKey(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestPollLongWakesOnApprove(t *testing.T) {
+	c, _ := newCLI(t)
+	ctx := context.Background()
+	login, err := c.StartLogin(ctx, "laptop", "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		status PollStatus
+		key    NewKey
+		err    error
+	}
+	done := make(chan result, 1)
+	start := time.Now()
+	go func() {
+		status, key, err := c.PollLong(ctx, login.DeviceCode, 5*time.Second)
+		done <- result{status, key, err}
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	if err := c.Approve(ctx, login.UserCode, "Work laptop"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := <-done
+	elapsed := time.Since(start)
+	if got.err != nil || got.status != PollApproved || got.key.Key == "" || got.key.DeviceName != "Work laptop" {
+		t.Fatalf("PollLong after approve: %+v", got)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("PollLong took %v after approve, expected immediate wake", elapsed)
+	}
+	if _, ok, err := c.CheckKey(ctx, got.key.Key); err != nil || !ok {
+		t.Fatalf("new key refused: %v", err)
+	}
+}
+
+func TestPollLongWakesOnDeny(t *testing.T) {
+	c, _ := newCLI(t)
+	ctx := context.Background()
+	login, err := c.StartLogin(ctx, "laptop", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan PollStatus, 1)
+	start := time.Now()
+	go func() {
+		status, _, err := c.PollLong(ctx, login.DeviceCode, 5*time.Second)
+		if err != nil {
+			t.Errorf("PollLong: %v", err)
+		}
+		done <- status
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	if err := c.Deny(ctx, login.UserCode); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := <-done; got != PollDenied {
+		t.Fatalf("PollLong after deny: %q, want denied", got)
+	}
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
+		t.Fatalf("PollLong took %v after deny, expected immediate wake", elapsed)
+	}
+}
+
+func TestPollLongIgnoresUnrelatedApproval(t *testing.T) {
+	c, _ := newCLI(t)
+	ctx := context.Background()
+	loginA, err := c.StartLogin(ctx, "laptop-a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginB, err := c.StartLogin(ctx, "laptop-b", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan PollStatus, 1)
+	go func() {
+		status, _, err := c.PollLong(ctx, loginA.DeviceCode, 5*time.Second)
+		if err != nil {
+			t.Errorf("PollLong: %v", err)
+		}
+		done <- status
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	if err := c.Approve(ctx, loginB.UserCode, ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case status := <-done:
+		t.Fatalf("PollLong for loginA returned early after approving loginB: %q", status)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	if err := c.Approve(ctx, loginA.UserCode, ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case status := <-done:
+		if status != PollApproved {
+			t.Fatalf("PollLong for loginA: %q, want approved", status)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("PollLong for loginA did not wake after approval")
+	}
+}
+
+func TestPollLongTimeoutCancelAndRateLimit(t *testing.T) {
+	c, now := newCLI(t)
+	ctx := context.Background()
+	login, err := c.StartLogin(ctx, "laptop", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Zero wait returns immediately without blocking.
+	start := time.Now()
+	status, key, err := c.PollLong(ctx, login.DeviceCode, 0)
+	if err != nil || status != PollWait || key.Key != "" {
+		t.Fatalf("zero wait: %q %+v %v", status, key, err)
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("zero wait blocked for %v", time.Since(start))
+	}
+
+	// Polling again within PollEvery returns PollSlowDown immediately.
+	start = time.Now()
+	status, _, err = c.PollLong(ctx, login.DeviceCode, 5*time.Second)
+	if err != nil || status != PollSlowDown {
+		t.Fatalf("rapid poll: %q %v, want slow_down", status, err)
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("slow_down blocked for %v", time.Since(start))
+	}
+
+	// Timeout returns PollWait cleanly.
+	*now = now.Add(c.PollEvery)
+	start = time.Now()
+	status, key, err = c.PollLong(ctx, login.DeviceCode, 60*time.Millisecond)
+	if err != nil || status != PollWait || key.Key != "" {
+		t.Fatalf("timeout: %q %+v %v", status, key, err)
+	}
+	if elapsed := time.Since(start); elapsed < 45*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("timeout elapsed %v, want ~60ms", elapsed)
+	}
+
+	// Context cancellation returns PollWait cleanly with no error.
+	*now = now.Add(c.PollEvery)
+	cancelCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		cancel()
+	}()
+	start = time.Now()
+	status, key, err = c.PollLong(cancelCtx, login.DeviceCode, 5*time.Second)
+	if err != nil || status != PollWait || key.Key != "" {
+		t.Fatalf("cancel: %q %+v %v", status, key, err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("cancel blocked for %v", elapsed)
+	}
+}

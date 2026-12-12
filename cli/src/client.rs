@@ -226,14 +226,14 @@ impl Client {
     }
 
     pub fn poll(&self, device_code: &str) -> Result<Poll> {
-        Ok(self
-            .send(
-                Method::POST,
-                "/cli/login/poll",
-                None,
-                Some(json!({ "device_code": device_code })),
-            )?
-            .json()?)
+        let resp = self
+            .http
+            .post(format!("{}/api/v1/cli/login/poll", self.base))
+            .header("Prefer", "wait=20")
+            .json(&json!({ "device_code": device_code }))
+            .send()
+            .with_context(|| format!("Could not reach {}", self.base))?;
+        Ok(checked_response(resp)?.json()?)
     }
 
     pub fn logout(&self, key: &str) -> Result<()> {
