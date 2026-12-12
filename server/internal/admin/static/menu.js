@@ -40,9 +40,16 @@ for (const dialog of document.querySelectorAll("dialog.modal")) {
 for (const area of document.querySelectorAll("[data-count]")) {
   const out = area.parentElement.querySelector(".count");
   const update = () => { out.textContent = `${area.value.length} / ${area.maxLength}`; };
-  area.addEventListener("input", update);
-  // The server takes one line only.
+  // The server takes one line only: block Enter, turn pasted line breaks into spaces.
   area.addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });
+  area.addEventListener("input", () => {
+    if (/[\r\n]/.test(area.value)) {
+      const at = area.selectionStart;
+      area.value = area.value.replace(/\r\n|[\r\n]/g, " ");
+      area.setSelectionRange(at, at);
+    }
+    update();
+  });
   area.form.addEventListener("reset", () => setTimeout(update));
   update();
 }
