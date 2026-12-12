@@ -81,6 +81,10 @@ Use the public HTTPS addresses in `.env`.
 The upload API accepts up to 10 MiB and has a 120-second deadline, plus 30 seconds to send an error response.
 Allow for these limits in your proxy. Disable automatic upload retries and preserve the server's cache headers.
 
+The server compresses eligible responses with Brotli, Zstd, or Gzip.
+Forward the client's `Accept-Encoding` header and keep the server's `Vary` header intact.
+Turn off nginx compression for the shelf hosts (`gzip off;` and `brotli off;` if installed) so the proxy does not compress responses twice.
+
 ## Start and check shelf
 
 These commands start the server. Run them when you are ready to deploy.
