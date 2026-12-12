@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +24,16 @@ func TestRustCLIUpload(t *testing.T) {
 	}
 	ts := newServer(t)
 	key := ts.apiKey(t, "Rust upload test")
+	var mu sync.Mutex
+	var uploadContentTypes []string
+	var acceptEncodings []string
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		acceptEncodings = append(acceptEncodings, r.Header.Get("Accept-Encoding"))
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/sites/") {
+			uploadContentTypes = append(uploadContentTypes, r.Header.Get("Content-Type"))
+		}
+		mu.Unlock()
 		r.Host = "files-admin.example.com"
 		ts.h.ServeHTTP(w, r)
 	}))
@@ -91,5 +101,15 @@ func TestRustCLIUpload(t *testing.T) {
 	}
 	if got := body(ts.get(filesURL + "/rust-upload/css/site.css")); got != "h1 {color: green}" {
 		t.Fatalf("folder asset: %q", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(uploadContentTypes) != 2 || uploadContentTypes[0] != "application/zstd" || uploadContentTypes[1] != "application/zstd" {
+		t.Fatalf("expected Rust CLI to negotiate application/zstd uploads, got %v", uploadContentTypes)
+	}
+	for _, ae := range acceptEncodings {
+		if !strings.Contains(ae, "zstd") || !strings.Contains(ae, "br") || !strings.Contains(ae, "gzip") {
+			t.Fatalf("expected Accept-Encoding to include zstd, br, gzip; got %q", ae)
+		}
 	}
 }

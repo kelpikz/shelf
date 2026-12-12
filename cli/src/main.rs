@@ -409,7 +409,7 @@ fn check(path: &Path, allow_secrets: bool) -> Result<()> {
     if !up.errors.is_empty() {
         bail!("Fix the errors before the upload.");
     }
-    let packed = pack::pack(&up)?;
+    let packed = pack::pack_zstd(&up)?;
     let files = match up.files.len() {
         1 => "1 file".to_string(),
         n => format!("{n} files"),

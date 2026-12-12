@@ -46,6 +46,15 @@ impl Server {
         command
     }
     fn new(replies: Vec<Option<String>>) -> Self {
+        Self::new_bytes(
+            replies
+                .into_iter()
+                .map(|r| r.map(String::into_bytes))
+                .collect(),
+        )
+    }
+
+    fn new_bytes(replies: Vec<Option<Vec<u8>>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -63,7 +72,7 @@ impl Server {
                         captured.lock().unwrap().push(read_request(&mut stream));
                         if let Some(reply) = replies.pop_front().expect("unexpected extra request")
                         {
-                            stream.write_all(reply.as_bytes()).unwrap();
+                            stream.write_all(&reply).unwrap();
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -547,4 +556,106 @@ fn proxy_error_and_server_failure_after_sending_are_unknown() {
         );
         assert_eq!(server.requests.lock().unwrap().len(), 2);
     }
+}
+
+#[test]
+fn zstd_capable_server_receives_application_zstd_archive() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("css")).unwrap();
+    std::fs::create_dir(dir.path().join("img")).unwrap();
+    std::fs::write(dir.path().join("index.html"), "<h1>zstd</h1>").unwrap();
+    std::fs::write(dir.path().join("css").join("site.css"), "h1{color:green}").unwrap();
+    std::fs::write(dir.path().join("img").join("photo.png"), "png-bytes").unwrap();
+
+    let mut folder = site("private", false);
+    folder["kind"] = json!("folder");
+    folder["file"] = json!("");
+    folder["url"] = json!("https://files.example.com/demo/");
+
+    let check_body = r#"{"taken":false,"site":null}"#;
+    let check_reply = Some(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Shelf-Upload-Encodings: zstd,gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{check_body}",
+        check_body.len()
+    ));
+    let server = Server::new(vec![check_reply, reply(200, &folder.to_string())]);
+    let result = server.run(dir.path(), &[]);
+    assert!(result.status.success(), "{}", output(&result));
+
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].line,
+        "PUT /api/v1/sites/demo?kind=folder HTTP/1.1\r\n"
+    );
+    assert!(
+        requests[1]
+            .headers
+            .contains("content-type: application/zstd\r\n"),
+        "headers: {}",
+        requests[1].headers
+    );
+    let mut archive =
+        tar::Archive::new(zstd::stream::read::Decoder::new(&requests[1].body[..]).unwrap());
+    let mut got = Vec::new();
+    for entry in archive.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let name = String::from_utf8(entry.path_bytes().into_owned()).unwrap();
+        let mut data = String::new();
+        entry.read_to_string(&mut data).unwrap();
+        got.push((name, data));
+    }
+    assert_eq!(
+        got,
+        [
+            ("css/site.css".to_string(), "h1{color:green}".to_string()),
+            ("index.html".to_string(), "<h1>zstd</h1>".to_string()),
+            ("img/photo.png".to_string(), "png-bytes".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn client_advertises_accept_encoding_and_decompresses_responses() {
+    let payload = json!([site("public", false)]).to_string();
+
+    let zstd_body = zstd::stream::encode_all(payload.as_bytes(), 3).unwrap();
+    let mut zstd_resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: zstd\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        zstd_body.len()
+    )
+    .into_bytes();
+    zstd_resp.extend_from_slice(&zstd_body);
+
+    let server = Server::new_bytes(vec![Some(zstd_resp)]);
+    let result = server.command().arg("list").output().unwrap();
+    assert!(result.status.success(), "{}", output(&result));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("demo"));
+
+    let requests = server.requests.lock().unwrap();
+    let accept_encoding = requests[0]
+        .headers
+        .lines()
+        .find(|line| line.starts_with("accept-encoding:"))
+        .expect("missing Accept-Encoding header");
+    assert!(
+        accept_encoding.contains("gzip")
+            && accept_encoding.contains("br")
+            && accept_encoding.contains("zstd"),
+        "unexpected Accept-Encoding: {accept_encoding}"
+    );
+
+    let mut gz_enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz_enc.write_all(payload.as_bytes()).unwrap();
+    let gz_body = gz_enc.finish().unwrap();
+    let mut gz_resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        gz_body.len()
+    )
+    .into_bytes();
+    gz_resp.extend_from_slice(&gz_body);
+
+    let server = Server::new_bytes(vec![Some(gz_resp)]);
+    let result = server.command().arg("list").output().unwrap();
+    assert!(result.status.success(), "{}", output(&result));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("demo"));
 }

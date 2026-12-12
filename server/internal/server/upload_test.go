@@ -16,17 +16,47 @@ import (
 
 	"github.com/kelpikz/shelf/server/internal/api"
 	"github.com/kelpikz/shelf/server/internal/sites"
+	"github.com/klauspost/compress/zstd"
 )
 
 func (ts *testServer) upload(path, key, kind string, archive io.Reader) *http.Response {
+	return ts.uploadAs(path, key, kind, "application/gzip", archive)
+}
+
+func (ts *testServer) uploadAs(path, key, kind, contentType string, archive io.Reader) *http.Response {
 	r := httptest.NewRequest("PUT", adminURL+"/api/v1/sites/"+path+"?kind="+kind, archive)
-	r.Header.Set("Content-Type", "application/gzip")
+	r.Header.Set("Content-Type", contentType)
 	if key != "" {
 		r.Header.Set("Authorization", "Bearer "+key)
 	}
 	w := httptest.NewRecorder()
 	ts.h.ServeHTTP(w, r)
 	return w.Result()
+}
+
+func tarZst(t *testing.T, files map[string]string) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := zstd.NewWriter(&buf, zstd.WithEncoderCRC(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(zw)
+	for name, content := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &buf
 }
 
 type heldBody struct {
@@ -277,4 +307,138 @@ func TestSitesAPIRefusesInvalidRequests(t *testing.T) {
 	if w.Code != 413 {
 		t.Fatalf("oversized body: %d %s", w.Code, w.Body)
 	}
+}
+
+func TestSitesAPIZstdUploadAndCapabilityHeader(t *testing.T) {
+	ts := newServer(t)
+	key := ts.apiKey(t, "laptop")
+
+	resp := ts.api("GET", "/sites/znotes", key, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("check path: %d %s", resp.StatusCode, body(resp))
+	}
+	if got := resp.Header.Get("X-Shelf-Upload-Encodings"); got != "zstd,gzip" {
+		t.Fatalf("X-Shelf-Upload-Encodings = %q, want zstd,gzip", got)
+	}
+
+	resp = ts.uploadAs("znotes", key, "folder", "application/zstd",
+		tarZst(t, map[string]string{"index.html": "<h1>zstd</h1>", "css/a.css": "h1{color:blue}"}))
+	if resp.StatusCode != 200 {
+		t.Fatalf("zstd folder upload: %d %s", resp.StatusCode, body(resp))
+	}
+	if err := ts.sites.SetVisibility(context.Background(), "znotes", sites.Public); err != nil {
+		t.Fatal(err)
+	}
+	if got := body(ts.get(filesURL + "/znotes/css/a.css")); got != "h1{color:blue}" {
+		t.Fatalf("served zstd folder file = %q", got)
+	}
+
+	resp = ts.api("GET", "/sites/znotes", key, nil)
+	if got := resp.Header.Get("X-Shelf-Upload-Encodings"); got != "zstd,gzip" {
+		t.Fatalf("taken path X-Shelf-Upload-Encodings = %q, want zstd,gzip", got)
+	}
+
+	resp = ts.uploadAs("znotes", key, "file", "application/zstd",
+		tarZst(t, map[string]string{"note.txt": "zstd file"}))
+	if resp.StatusCode != 200 {
+		t.Fatalf("zstd file replace: %d %s", resp.StatusCode, body(resp))
+	}
+	if got := body(ts.get(filesURL + "/znotes")); got != "zstd file" {
+		t.Fatalf("served zstd file = %q", got)
+	}
+
+	// Reject Content-Encoding on zstd upload.
+	r := httptest.NewRequest("PUT", adminURL+"/api/v1/sites/znotes?kind=file",
+		tarZst(t, map[string]string{"note.txt": "bad"}))
+	r.Header.Set("Authorization", "Bearer "+key)
+	r.Header.Set("Content-Type", "application/zstd")
+	r.Header.Set("Content-Encoding", "zstd")
+	w := httptest.NewRecorder()
+	ts.h.ServeHTTP(w, r)
+	if w.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("Content-Encoding on zstd: got %d %s", w.Code, w.Body)
+	}
+}
+
+func TestInvalidZstdPayloadAndLimits(t *testing.T) {
+	for _, tc := range []string{"truncated tar", "corrupt zstd", "non-zstd"} {
+		t.Run(tc, func(t *testing.T) {
+			ts := newServer(t)
+			key := ts.apiKey(t, "laptop")
+			old := ts.publish(t, "notes", map[string]string{"old.txt": "old"})
+			var archive []byte
+			switch tc {
+			case "non-zstd":
+				archive = []byte("not a zstd archive")
+			default:
+				var buf bytes.Buffer
+				zw, err := zstd.NewWriter(&buf, zstd.WithEncoderCRC(true))
+				if err != nil {
+					t.Fatal(err)
+				}
+				tw := tar.NewWriter(zw)
+				payload := strings.Repeat("x", 64<<10)
+				if err := tw.WriteHeader(&tar.Header{Name: "new.txt", Mode: 0o644, Size: int64(len(payload)), Typeflag: tar.TypeReg}); err != nil {
+					t.Fatal(err)
+				}
+				if tc == "truncated tar" {
+					payload = payload[:5]
+				}
+				if _, err := tw.Write([]byte(payload)); err != nil {
+					t.Fatal(err)
+				}
+				if err := zw.Close(); err != nil {
+					t.Fatal(err)
+				}
+				archive = buf.Bytes()
+				if tc == "corrupt zstd" {
+					archive[len(archive)-1] ^= 0xff
+				}
+			}
+			resp := ts.uploadAs("notes", key, "file", "application/zstd", bytes.NewReader(archive))
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("%s: got %d %s", tc, resp.StatusCode, body(resp))
+			}
+			current, found, err := ts.sites.Get(context.Background(), "notes")
+			if err != nil || !found || current.Version() != old.Version() {
+				t.Fatalf("invalid zstd upload changed Site: %v", err)
+			}
+		})
+	}
+
+	t.Run("oversized compressed without content-length", func(t *testing.T) {
+		ts := newServer(t)
+		key := ts.apiKey(t, "laptop")
+		ts.sites.MaxUpload = 40
+		r := httptest.NewRequest("PUT", adminURL+"/api/v1/sites/notes?kind=file",
+			tarZst(t, map[string]string{"a.txt": strings.Repeat("hello world ", 20)}))
+		r.ContentLength = -1
+		r.Header.Set("Authorization", "Bearer "+key)
+		r.Header.Set("Content-Type", "application/zstd")
+		w := httptest.NewRecorder()
+		ts.h.ServeHTTP(w, r)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized zstd: got %d %s", w.Code, w.Body)
+		}
+	})
+
+	t.Run("oversized unpacked zstd bomb", func(t *testing.T) {
+		ts := newServer(t)
+		key := ts.apiKey(t, "laptop")
+		ts.sites.MaxUnpacked = 1024
+		resp := ts.uploadAs("notes", key, "file", "application/zstd",
+			tarZst(t, map[string]string{"bomb.txt": strings.Repeat("0", 256<<10)}))
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("zstd bomb: got %d %s", resp.StatusCode, body(resp))
+		}
+	})
+
+	t.Run("socket timeout", func(t *testing.T) {
+		ts := newServer(t)
+		key := ts.apiKey(t, "laptop")
+		resp := ts.uploadAs("notes", key, "file", "application/zstd", timedOutBody{})
+		if resp.StatusCode != http.StatusRequestTimeout {
+			t.Fatalf("zstd timeout: got %d %s", resp.StatusCode, body(resp))
+		}
+	})
 }

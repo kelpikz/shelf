@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/kelpikz/shelf/server/internal/store"
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestRefusedReplacementKeepsOldFiles(t *testing.T) {
@@ -206,4 +207,205 @@ func TestFailedSiteInstallKeepsOldFilesAndReleasesSlot(t *testing.T) {
 	if _, err := s.Publish(ctx, "notes", File, tarGz(t, entry{name: "retry.txt", body: "ok"})); err != nil {
 		t.Fatalf("slot after failed install: %v", err)
 	}
+}
+
+func tarZst(t *testing.T, entries ...entry) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := zstd.NewWriter(&buf, zstd.WithEncoderCRC(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(zw)
+	for _, e := range entries {
+		h := &tar.Header{Name: e.name, Mode: 0o644, Size: int64(len(e.body)), Typeflag: e.typ, Linkname: e.link, PAXRecords: e.pax}
+		if e.typ == 0 {
+			h.Typeflag = tar.TypeReg
+		}
+		if h.Typeflag != tar.TypeReg {
+			h.Size = 0
+		}
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag == tar.TypeReg {
+			if _, err := tw.Write([]byte(e.body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &buf
+}
+
+func TestPublishArchiveZstdFileAndFolder(t *testing.T) {
+	s, _ := newSites(t)
+	ctx := context.Background()
+
+	fileSite, err := s.PublishArchive(ctx, "note", File, ArchiveZstd, tarZst(t, entry{name: "hello.txt", body: "hello zstd"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileSite.Kind != File || fileSite.File != "hello.txt" {
+		t.Fatalf("file Site: %+v", fileSite)
+	}
+	f, err := s.Open(fileSite, "hello.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(f)
+	f.Close()
+	if err != nil || string(got) != "hello zstd" {
+		t.Fatalf("file content = %q, %v", got, err)
+	}
+
+	if err := s.SetVisibility(ctx, "note", Public); err != nil {
+		t.Fatal(err)
+	}
+	folderSite, err := s.PublishArchive(ctx, "note", Folder, ArchiveZstd, tarZst(t,
+		entry{name: "css/site.css", body: "body{color:green}"},
+		entry{name: "index.html", body: "<h1>zstd</h1>"},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folderSite.Kind != Folder || folderSite.Visibility != Public {
+		t.Fatalf("replaced Site: %+v", folderSite)
+	}
+	f, err = s.Open(folderSite, "css/site.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = io.ReadAll(f)
+	f.Close()
+	if err != nil || string(got) != "body{color:green}" {
+		t.Fatalf("css content = %q, %v", got, err)
+	}
+}
+
+func TestPublishArchiveZstdChecksAndLimits(t *testing.T) {
+	ctx := context.Background()
+	index := entry{name: "index.html", body: "ok"}
+
+	t.Run("unknown format", func(t *testing.T) {
+		s, _ := newSites(t)
+		if _, err := s.PublishArchive(ctx, "notes", File, ArchiveFormat("lz4"), mustNotRead{}); !errors.Is(err, ErrBadUpload) {
+			t.Fatalf("unknown format: got %v", err)
+		}
+	})
+
+	t.Run("corrupt checksum", func(t *testing.T) {
+		s, _ := newSites(t)
+		bad := bytes.Clone(tarZst(t, index).Bytes())
+		bad[len(bad)-1] ^= 0xff // xxHash32 checksum is in the last 4 bytes
+		if _, err := s.PublishArchive(ctx, "notes", Folder, ArchiveZstd, bytes.NewReader(bad)); !errors.Is(err, ErrBadUpload) {
+			t.Fatalf("corrupt checksum: got %v", err)
+		}
+	})
+
+	t.Run("trailing junk", func(t *testing.T) {
+		s, _ := newSites(t)
+		tail := append(bytes.Clone(tarZst(t, index).Bytes()), bytes.Repeat([]byte{0}, 64)...)
+		if _, err := s.PublishArchive(ctx, "notes", Folder, ArchiveZstd, bytes.NewReader(tail)); !errors.Is(err, ErrBadUpload) {
+			t.Fatalf("trailing junk: got %v", err)
+		}
+	})
+
+	t.Run("oversized compressed", func(t *testing.T) {
+		s, _ := newSites(t)
+		s.MaxUpload = 20
+		if _, err := s.PublishArchive(ctx, "notes", Folder, ArchiveZstd, tarZst(t, index)); !errors.Is(err, ErrUploadTooLarge) {
+			t.Fatalf("oversized compressed: got %v", err)
+		}
+	})
+
+	t.Run("oversized unpacked", func(t *testing.T) {
+		s, _ := newSites(t)
+		s.MaxUnpacked = 16
+		big := entry{name: "big.txt", body: strings.Repeat("a", 64)}
+		if _, err := s.PublishArchive(ctx, "notes", Folder, ArchiveZstd, tarZst(t, index, big)); !errors.Is(err, ErrBadUpload) {
+			t.Fatalf("oversized unpacked: got %v", err)
+		}
+	})
+
+	t.Run("zstd bomb after tar end", func(t *testing.T) {
+		s, _ := newSites(t)
+		s.MaxUnpacked, s.MaxFiles = 16, 10
+		var buf bytes.Buffer
+		zw, err := zstd.NewWriter(&buf, zstd.WithEncoderCRC(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tw := tar.NewWriter(zw)
+		if err := tw.WriteHeader(&tar.Header{Name: "index.html", Mode: 0o644, Size: 1, Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := zw.Write(make([]byte, 2<<20)); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PublishArchive(ctx, "notes", Folder, ArchiveZstd, &buf); !errors.Is(err, ErrBadUpload) {
+			t.Fatalf("zstd bomb: got %v", err)
+		}
+	})
+
+	t.Run("window above 8 MiB refused", func(t *testing.T) {
+		s, _ := newSites(t)
+		var buf bytes.Buffer
+		// Force a 16 MiB window (above zstdMaxWindow = 8 MiB).
+		zw, err := zstd.NewWriter(&buf, zstd.WithWindowSize(16<<20))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tw := tar.NewWriter(zw)
+		// Write > 8 MiB of zeros so the frame advertises the 16 MiB window.
+		body := make([]byte, 9<<20)
+		if err := tw.WriteHeader(&tar.Header{Name: "index.html", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PublishArchive(ctx, "notes", Folder, ArchiveZstd, &buf); !errors.Is(err, ErrBadUpload) {
+			t.Fatalf("oversized window: got %v", err)
+		}
+	})
+
+	t.Run("cancellation keeps old site", func(t *testing.T) {
+		s, _ := newSites(t)
+		old, err := s.PublishArchive(ctx, "notes", File, ArchiveZstd, tarZst(t, entry{name: "old.txt", body: "old"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		archive := tarZst(t, entry{name: "new.txt", body: strings.Repeat("new", 10000)})
+		_, err = s.PublishArchive(cctx, "notes", File, ArchiveZstd, &cancelReader{Reader: bytes.NewReader(archive.Bytes()), cancel: cancel})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want cancellation", err)
+		}
+		current, _, _ := s.Get(ctx, "notes")
+		if current.Version() != old.Version() {
+			t.Fatal("cancelled zstd upload replaced old Site")
+		}
+	})
 }

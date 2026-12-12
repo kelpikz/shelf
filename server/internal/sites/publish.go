@@ -12,7 +12,13 @@ import (
 // Publish unpacks a .tar.gz into a new folder and makes it the Site at path.
 // A replace keeps the Visibility and the archive state of the Site.
 func (s *Sites) Publish(ctx context.Context, path string, kind Kind, tarGz io.Reader) (Site, error) {
-	if err := s.validateUpload(ctx, path, kind); err != nil {
+	return s.PublishArchive(ctx, path, kind, ArchiveGzip, tarGz)
+}
+
+// PublishArchive unpacks a .tar.gz or .tar.zst into a new folder and makes it
+// the Site at path. A replace keeps the Visibility and the archive state.
+func (s *Sites) PublishArchive(ctx context.Context, path string, kind Kind, format ArchiveFormat, body io.Reader) (Site, error) {
+	if err := s.validateUpload(ctx, path, kind, format); err != nil {
 		return Site{}, err
 	}
 	release, err := s.beginUpload()
@@ -23,7 +29,7 @@ func (s *Sites) Publish(ctx context.Context, path string, kind Kind, tarGz io.Re
 	if err := s.prepareUploadStorage(ctx); err != nil {
 		return Site{}, err
 	}
-	staged, err := s.stageUpload(ctx, path, kind, tarGz)
+	staged, err := s.stageUpload(ctx, path, kind, format, body)
 	if err != nil {
 		return Site{}, err
 	}
@@ -31,13 +37,16 @@ func (s *Sites) Publish(ctx context.Context, path string, kind Kind, tarGz io.Re
 	return s.installSite(ctx, staged)
 }
 
-// validateUpload checks the path and kind before taking the upload slot.
-func (s *Sites) validateUpload(ctx context.Context, path string, kind Kind) error {
+// validateUpload checks the path, kind, and format before taking the upload slot.
+func (s *Sites) validateUpload(ctx context.Context, path string, kind Kind, format ArchiveFormat) error {
 	if _, _, err := s.Check(ctx, path); err != nil {
 		return err
 	}
 	if kind != File && kind != Folder {
 		return badUpload("unknown kind %q", kind)
+	}
+	if format != ArchiveGzip && format != ArchiveZstd {
+		return badUpload("unknown archive format %q", format)
 	}
 	return nil
 }
@@ -70,10 +79,10 @@ type stagedUpload struct {
 
 // stageUpload unpacks into a new <path>-<uuid> folder. The live Site does
 // not change. On error or cancel, the folder is removed.
-func (s *Sites) stageUpload(ctx context.Context, path string, kind Kind, tarGz io.Reader) (*stagedUpload, error) {
+func (s *Sites) stageUpload(ctx context.Context, path string, kind Kind, format ArchiveFormat, body io.Reader) (*stagedUpload, error) {
 	upload := &stagedUpload{path: path, kind: kind, folder: path + "-" + uuid.NewString()}
 	upload.dir = filepath.Join(s.dir, upload.folder)
-	file, err := s.unpack(ctx, upload.dir, kind, contextReader{ctx, tarGz})
+	file, err := s.unpackArchive(ctx, upload.dir, kind, format, contextReader{ctx, body})
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
