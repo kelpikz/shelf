@@ -49,18 +49,22 @@
         <span class="muted small">made {{.CreatedAt.UTC.Format "2 Jan 2006"}} · <span title="{{.ExpiresAt.UTC.Format "2 Jan 2006, 15:04"}} UTC">{{endsIn $.Now .ExpiresAt}}</span> · last used {{.LastUsedAt.UTC.Format "2 Jan 2006"}}</span>
       </div>
       <div class="site-actions">
-        <details class="inline-form">
-          <summary class="btn btn-ghost btn-small">Edit</summary>
-          <form method="post" action="/cli/keys/{{.ID}}/update">
-            <input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
-            <label>Device name
-              <input name="device_name" value="{{.DeviceName}}" autocomplete="off" spellcheck="false" required>
-            </label>
-            <button class="btn btn-github btn-small">Save</button>
-          </form>
-        </details>
+        <button type="button" class="btn btn-ghost btn-small" data-open="key">Edit</button>
         <form method="post" action="/cli/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.Session.CSRF}}"><button class="btn btn-ghost btn-small">Cancel</button></form>
       </div>
+      <dialog class="modal" data-dialog="key">
+        <form method="post" action="/cli/keys/{{.ID}}/update">
+          <input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
+          <header><h2>Edit CLI key</h2></header>
+          <label class="field">Device name
+            <input class="text-input" name="device_name" value="{{.DeviceName}}" autocomplete="off" spellcheck="false" required>
+          </label>
+          <footer>
+            <button type="button" class="btn btn-ghost btn-small" data-close>Cancel</button>
+            <button class="btn btn-github btn-small">Save</button>
+          </footer>
+        </form>
+      </dialog>
     </div>
     {{end}}
   </section>
@@ -85,28 +89,22 @@
 {{define "site"}}{{$csrf := .CSRF}}{{with .Site}}
 <div class="site">
   <div class="site-info">
-    <strong class="site-name">{{.Name}}</strong>
-    <a class="site-path" href="{{$.FilesURL}}{{if or .Archived (eq .Visibility "private")}}/_shelf/login?return={{.URL}}{{else}}{{.URL}}{{end}}">/{{.Path}}</a>
-    <span class="badge {{if eq .Visibility "public"}}badge-public{{else if eq .Visibility "unlisted"}}badge-unlisted{{end}}">{{if eq .Visibility "public"}}Public{{else if eq .Visibility "unlisted"}}Unlisted{{else}}Private{{end}}</span>
-    <span class="muted small">{{if eq .Kind "file"}}{{.File}} · {{end}}{{.UpdatedAt.UTC.Format "2 Jan 2006, 15:04"}} UTC</span>
-    {{with .Description}}<p class="site-description muted small">{{.}}</p>{{end}}
+    <div class="site-line">
+      <strong class="site-name">{{.Name}}</strong>
+      <span class="badge {{if eq .Visibility "public"}}badge-public{{else if eq .Visibility "unlisted"}}badge-unlisted{{end}}">{{if eq .Visibility "public"}}Public{{else if eq .Visibility "unlisted"}}Unlisted{{else}}Private{{end}}</span>
+    </div>
+    <div class="site-meta muted small">
+      <a class="site-path" href="{{$.FilesURL}}{{if or .Archived (eq .Visibility "private")}}/_shelf/login?return={{.URL}}{{else}}{{.URL}}{{end}}">/{{.Path}}</a>
+      {{if eq .Kind "file"}}<span>{{.File}}</span>{{end}}
+      <span>{{.UpdatedAt.UTC.Format "2 Jan 2006, 15:04"}} UTC</span>
+    </div>
+    {{with .Description}}<p class="site-description muted small" title="{{.}}">{{.}}</p>{{end}}
   </div>
   <details class="menu">
   <summary class="btn btn-ghost btn-small menu-button" aria-label="Actions for /{{.Path}}"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="8" cy="13" r="1.5"/></svg></summary>
   <div class="menu-panel">
-    <details class="inline-form">
-      <summary class="btn btn-ghost btn-small">Edit name and description</summary>
-      <form method="post" action="/sites/{{.Path}}/info">
-        <input type="hidden" name="csrf" value="{{$csrf}}">
-        <label>Name
-          <input name="name" value="{{.Name}}" maxlength="80" autocomplete="off" required>
-        </label>
-        <label>Description
-          <input name="description" value="{{.Description}}" maxlength="280" autocomplete="off">
-        </label>
-        <button class="btn btn-github btn-small">Save</button>
-      </form>
-    </details>
+    <button type="button" class="btn btn-ghost btn-small" data-open="edit">Edit details…</button>
+    <hr>
     {{if ne .Visibility "public"}}
     <form method="post" action="/sites/{{.Path}}/public"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="btn btn-ghost btn-small">Make public</button></form>
     {{end}}
@@ -116,22 +114,52 @@
     {{if ne .Visibility "private"}}
     <form method="post" action="/sites/{{.Path}}/private"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="btn btn-ghost btn-small">Make private</button></form>
     {{end}}
+    <hr>
     {{if .Archived}}
     <form method="post" action="/sites/{{.Path}}/unarchive"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="btn btn-ghost btn-small">Unarchive</button></form>
     {{else}}
     <form method="post" action="/sites/{{.Path}}/archive"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="btn btn-ghost btn-small">Archive</button></form>
     {{end}}
-    <details class="delete">
-      <summary class="btn btn-ghost btn-small">Delete</summary>
-      <form method="post" action="/sites/{{.Path}}/delete">
-        <input type="hidden" name="csrf" value="{{$csrf}}">
-        <label>Type <strong>{{.Path}}</strong> to delete it for ever
-          <input name="confirm" autocomplete="off" required pattern="{{.Path}}">
-        </label>
-        <button class="btn btn-danger btn-small">Delete</button>
-      </form>
-    </details>
+    <button type="button" class="btn btn-ghost btn-small menu-danger" data-open="delete">Delete…</button>
   </div>
   </details>
+
+  <dialog class="modal" data-dialog="edit">
+    <form method="post" action="/sites/{{.Path}}/info">
+      <input type="hidden" name="csrf" value="{{$csrf}}">
+      <header>
+        <h2>Edit Site</h2>
+        <p class="muted small">/{{.Path}}</p>
+      </header>
+      <label class="field">Name
+        <input class="text-input" name="name" value="{{.Name}}" maxlength="80" autocomplete="off" required>
+      </label>
+      <label class="field">Description
+        <textarea class="text-input" name="description" rows="3" maxlength="280" data-count>{{.Description}}</textarea>
+        <span class="count muted small"></span>
+      </label>
+      <footer>
+        <button type="button" class="btn btn-ghost btn-small" data-close>Cancel</button>
+        <button class="btn btn-github btn-small">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="modal" data-dialog="delete">
+    <form method="post" action="/sites/{{.Path}}/delete">
+      <input type="hidden" name="csrf" value="{{$csrf}}">
+      <header>
+        <h2>Delete Site</h2>
+        <p class="muted small">This deletes the files and settings of <strong>/{{.Path}}</strong> for ever.</p>
+      </header>
+      <label class="field"><span>Type <strong>{{.Path}}</strong> to confirm</span>
+        <input class="text-input" name="confirm" autocomplete="off" spellcheck="false" required pattern="{{.Path}}">
+      </label>
+      <footer>
+        <button type="button" class="btn btn-ghost btn-small" data-close>Cancel</button>
+        <button class="btn btn-danger btn-small">Delete</button>
+      </footer>
+    </form>
+  </dialog>
 </div>
 {{end}}{{end}}
