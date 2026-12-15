@@ -57,7 +57,7 @@ shelf status
 - A path is one level, with lower case letters, digits, and `-`.
 - A folder must have an `index.html`.
 - Files that start with `.` are not uploaded.
-- The limits are 10 MiB for the archive and 50 MiB after it is unpacked.
+- By default, the limits are 10 MiB for the archive and 50 MiB after it is unpacked. The server sets them with `UPLOAD_MAX_BYTES` and `UPLOAD_MAX_UNPACKED_BYTES`, and the CLI gets them from the server.
 - Links in HTML must be relative. A link that starts with `/` goes to the root of the host, not to your Site. The CLI warns you about these links.
 
 ## Run the server

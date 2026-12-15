@@ -76,7 +76,7 @@ enum Command {
         #[arg(long)]
         name: String,
     },
-    /// Run the Upload checks on a file or a folder. Sends nothing.
+    /// Run the Upload checks on a file or a folder. Sends no files.
     Check {
         /// The file or the folder to upload
         path: PathBuf,
@@ -175,7 +175,7 @@ fn run(server: &str, command: Command) -> Result<()> {
         Command::Check {
             path,
             allow_secrets,
-        } => check(&path, allow_secrets),
+        } => check(server, &path, allow_secrets),
         Command::Upload {
             source,
             path,
@@ -403,13 +403,14 @@ fn set_name(server: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn check(path: &Path, allow_secrets: bool) -> Result<()> {
-    let up = checks::check(path, allow_secrets)?;
+fn check(server: &str, path: &Path, allow_secrets: bool) -> Result<()> {
+    let limits = server_limits(server);
+    let up = checks::check(path, &limits, allow_secrets)?;
     report(&up);
     if !up.errors.is_empty() {
         bail!("Fix the errors before the upload.");
     }
-    let packed = pack::pack(&up)?;
+    let packed = pack::pack(&up, limits.packed)?;
     let files = match up.files.len() {
         1 => "1 file".to_string(),
         n => format!("{n} files"),
@@ -436,6 +437,19 @@ fn report(up: &checks::Upload) {
     for e in &up.errors {
         ui::bad(e);
     }
+}
+
+/// The server's limits, or the defaults when there is no key or no answer.
+fn server_limits(server: &str) -> checks::Limits {
+    let limits = match current_key(server) {
+        Ok(Some(key)) => Client::new(server).and_then(|c| c.limits(&key)),
+        Ok(None) => Err(anyhow::anyhow!("not logged in")),
+        Err(e) => Err(e),
+    };
+    limits.unwrap_or_else(|e| {
+        ui::dim(format_args!("Using the default limits ({e})."));
+        checks::DEFAULT_LIMITS
+    })
 }
 
 /// "512 bytes", "12 KB", "3.4 MB".

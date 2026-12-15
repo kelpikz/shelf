@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kelpikz/shelf/server/internal/api"
+	"github.com/kelpikz/shelf/server/internal/config"
 	"github.com/kelpikz/shelf/server/internal/sites"
 )
 
@@ -276,5 +277,27 @@ func TestSitesAPIRefusesInvalidRequests(t *testing.T) {
 	ts.h.ServeHTTP(w, r)
 	if w.Code != 413 {
 		t.Fatalf("oversized body: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAPIGivesUploadLimits(t *testing.T) {
+	ts := newServer(t)
+	key := ts.apiKey(t, "laptop")
+	ts.sites.MaxUpload, ts.sites.MaxUnpacked = 1000, 2000
+	cfg := config.Config{OwnerEmail: owner, OwnerGitHubID: 1, AdminURL: adminURL, FilesURL: filesURL, UploadTimeout: 300 * time.Second}
+	ts.h = New(cfg, fakeGitHub{}, ts.sessions, ts.cli, ts.sites)
+	if resp := ts.api("GET", "/limits", "", nil); resp.StatusCode != 401 {
+		t.Fatalf("no key: %d", resp.StatusCode)
+	}
+	resp := ts.api("GET", "/limits", key, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("limits: %d %s", resp.StatusCode, body(resp))
+	}
+	got := decode[map[string]int64](t, resp)
+	want := map[string]int64{"max_upload_bytes": 1000, "max_unpacked_bytes": 2000, "max_files": 10_000, "upload_timeout_seconds": 300}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %d, want %d (all: %v)", k, got[k], v, got)
+		}
 	}
 }

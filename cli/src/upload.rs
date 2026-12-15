@@ -19,8 +19,10 @@ pub fn run(
     let Some(key) = current_key(server)? else {
         bail!("You are not logged in to {server}. Run: shelf login");
     };
+    let client = Client::new(server)?;
+    let limits = client.limits(&key)?;
     ui::dim("Checking files...");
-    let up = checks::check(source, allow_secrets)?;
+    let up = checks::check(source, &limits, allow_secrets)?;
     report(&up);
     if !up.errors.is_empty() {
         bail!("Fix the errors before the upload.");
@@ -30,7 +32,7 @@ pub fn run(
         return Ok(false);
     }
     ui::dim("Packing...");
-    let archive = pack::pack(&up)?;
+    let archive = pack::pack(&up, limits.packed)?;
     let kind = match up.kind {
         checks::Kind::File => SiteKind::File,
         checks::Kind::Folder => SiteKind::Folder,
@@ -45,7 +47,6 @@ pub fn run(
         size(archive.len() as u64)
     ));
     drop(up);
-    let client = Client::new(server)?;
     if let Some(site) = client.check_path(&key, path)? {
         ui::detail(format_args!(
             "Site {} is {}. Archived: {}.",
@@ -67,7 +68,7 @@ pub fn run(
         }
     }
     ui::dim("Sending the archive and waiting for the server...");
-    let site = client.upload(&key, path, kind, archive)?;
+    let site = client.upload(&key, path, kind, archive, limits.timeout_secs)?;
     ui::ok(format_args!("Uploaded {}", site.url.escape_debug()));
     ui::detail(format_args!(
         "Visibility: {}. Archived: {}.",

@@ -40,6 +40,7 @@ func (a *API) Handler() http.Handler {
 	protected.HandleFunc("POST /api/v1/cli/logout", a.logout)
 	protected.HandleFunc("GET /api/v1/cli/key", a.keyInfo)
 	protected.HandleFunc("PATCH /api/v1/cli/key", a.updateKey)
+	protected.HandleFunc("GET /api/v1/limits", a.limits)
 	protected.HandleFunc("GET /api/v1/sites/{path}", a.checkPath)
 	protected.HandleFunc("GET /api/v1/sites", a.listSites)
 	protected.HandleFunc("PATCH /api/v1/sites/{path}", a.updateSite)
@@ -116,6 +117,16 @@ func (a *API) logout(w http.ResponseWriter, r *http.Request) {
 
 // keyInfo describes the key that sends the request. A cancelled or ended key
 // gets 401.
+// limits gives the upload limits, so the CLI checks the same values.
+func (a *API) limits(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]int64{
+		"max_upload_bytes":       a.Sites.MaxUpload,
+		"max_unpacked_bytes":     a.Sites.MaxUnpacked,
+		"max_files":              int64(a.Sites.MaxFiles),
+		"upload_timeout_seconds": int64(a.UploadTimeout / time.Second),
+	})
+}
+
 func (a *API) keyInfo(w http.ResponseWriter, r *http.Request) {
 	writeKey(w, keyFrom(r.Context()))
 }

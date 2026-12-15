@@ -3,6 +3,7 @@ No index.html at the top. about/index.html and Index.html do not count.
 ```console
 $ shelf check .
 ? failed
+Using the default limits (Could not reach http://127.0.0.1:9).
 ✗ The folder has no index.html at its top.
 error: Fix the errors before the upload.
 

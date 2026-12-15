@@ -21,7 +21,7 @@ https://files-admin.ajitha.fyi/auth/github/callback
 ```
 
 The example config caps total Site file bytes at 1 GiB.
-The server reserves space for a full 50 MiB upload before it accepts another upload.
+The server reserves space for a full upload (`UPLOAD_MAX_UNPACKED_BYTES`, 50 MiB by default) before it accepts another upload.
 It also leaves at least 1 GiB of free disk space, plus space for file and folder entries.
 Adjust `SITE_STORAGE_MAX_BYTES` and `UPLOAD_MIN_FREE_BYTES` for your disk.
 The Site quota excludes SQLite and container logs. It is not a limit on the Docker volume itself.
@@ -78,8 +78,15 @@ The container publishes HTTP at `127.0.0.1:8080` on the Docker host.
 Forward both shelf hosts there and preserve the original `Host` header.
 Use the public HTTPS addresses in `.env`.
 
-The upload API accepts up to 10 MiB and has a 120-second deadline, plus 30 seconds to send an error response.
-Allow for these limits in your proxy. Disable automatic upload retries and preserve the server's cache headers.
+The upload API accepts up to `UPLOAD_MAX_BYTES` (10 MiB by default).
+It has a deadline of `UPLOAD_TIMEOUT_SECONDS` (120 by default), plus 30 seconds to send an error response.
+The CLI gets these values from the server, so set them only in `.env`.
+Allow for these limits in your proxy:
+
+- Set `client_max_body_size` above `UPLOAD_MAX_BYTES`. The nginx default is 1 MB.
+- Set `proxy_read_timeout` and `proxy_send_timeout` above `UPLOAD_TIMEOUT_SECONDS` plus 30 seconds. The nginx default is 60 seconds.
+
+Disable automatic upload retries and preserve the server's cache headers.
 
 ## Start and check shelf
 

@@ -50,6 +50,8 @@ func prepareSites(ctx context.Context, db *sql.DB, cfg config.Config) (*sites.Si
 	allSites := sites.New(db, cfg.DataDir)
 	allSites.MinFreeSpace = cfg.UploadMinFreeBytes
 	allSites.MaxStorage = cfg.SiteStorageMaxBytes
+	allSites.MaxUpload = cfg.UploadMaxBytes
+	allSites.MaxUnpacked = cfg.UploadMaxUnpackedBytes
 	// Cleanup must finish before uploads can start.
 	if err := allSites.Cleanup(ctx); err != nil {
 		return nil, err
