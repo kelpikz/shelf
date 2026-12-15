@@ -2,6 +2,7 @@ A good Site. Dotfiles and node_modules are skipped. The links are good.
 
 ```console
 $ shelf check .
+Using the default limits (Could not reach http://127.0.0.1:9).
 Not uploaded (dotfiles, node_modules, __MACOSX, and links):
   .cache/
   img/.DS_Store

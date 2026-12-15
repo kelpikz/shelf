@@ -329,6 +329,20 @@ fn site(visibility: &str, archived: bool) -> serde_json::Value {
         "archived":archived, "updated_at":1800000000, "url":"https://files.example.com/demo"})
 }
 
+/// The reply to GET /api/v1/limits, the first request of each upload.
+fn limits_with(unpacked: u64) -> Option<String> {
+    reply(
+        200,
+        &json!({"max_upload_bytes": 10 << 20, "max_unpacked_bytes": unpacked,
+            "max_files": 10_000, "upload_timeout_seconds": 120})
+        .to_string(),
+    )
+}
+
+fn limits() -> Option<String> {
+    limits_with(50 << 20)
+}
+
 fn file(contents: &str) -> (TempDir, std::path::PathBuf) {
     let dir = TempDir::new().unwrap();
     let source = dir.path().join("notes.txt");
@@ -347,14 +361,17 @@ fn output(result: &Output) -> String {
 #[test]
 fn creates_a_site_with_the_checked_archive() {
     let server = Server::new(vec![
+        limits(),
         reply(200, r#"{"taken":false,"site":null}"#),
         reply(200, &site("private", false).to_string()),
     ]);
     let (_dir, source) = file("hello");
     let result = server.run(&source, &[]);
     assert!(result.status.success(), "{}", output(&result));
-    let requests = server.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
+    let mut requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].line, "GET /api/v1/limits HTTP/1.1\r\n");
+    requests.remove(0);
     assert_eq!(requests[0].line, "GET /api/v1/sites/demo HTTP/1.1\r\n");
     assert_eq!(
         requests[1].line,
@@ -391,14 +408,15 @@ fn creates_a_site_with_the_checked_archive() {
 fn replacement_needs_confirmation_and_yes_preserves_the_displayed_state() {
     let existing = json!({"taken":true,"site":site("public",true)}).to_string();
     let (_dir, source) = file("hello");
-    let server = Server::new(vec![reply(200, &existing)]);
+    let server = Server::new(vec![limits(), reply(200, &existing)]);
     let result = server.run(&source, &[]);
     assert!(!result.status.success());
     assert!(output(&result).contains("--yes"), "{}", output(&result));
     assert!(output(&result).contains("public"));
     assert!(output(&result).contains("Archived"));
-    assert_eq!(server.requests.lock().unwrap().len(), 1);
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
     let server = Server::new(vec![
+        limits(),
         reply(200, &existing),
         reply(200, &site("public", true).to_string()),
     ]);
@@ -409,8 +427,8 @@ fn replacement_needs_confirmation_and_yes_preserves_the_displayed_state() {
 }
 
 #[test]
-fn warnings_and_hard_errors_stop_before_any_request() {
-    let server = Server::new(vec![]);
+fn warnings_and_hard_errors_stop_before_the_path_check() {
+    let server = Server::new(vec![limits(), limits()]);
     let dir = TempDir::new().unwrap();
     let source = dir.path().join("page.html");
     std::fs::write(&source, "<a href='/other'>other</a>").unwrap();
@@ -429,7 +447,12 @@ fn warnings_and_hard_errors_stop_before_any_request() {
         "{}",
         output(&result)
     );
-    assert!(server.requests.lock().unwrap().is_empty());
+    let requests = server.requests.lock().unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.line.starts_with("GET /api/v1/limits "))
+    );
 }
 
 #[test]
@@ -443,7 +466,11 @@ fn lost_or_invalid_success_reply_has_an_unknown_result_without_replay() {
             &site("private", false).to_string().replace("demo", "other"),
         ),
     ] {
-        let server = Server::new(vec![reply(200, r#"{"taken":false,"site":null}"#), last]);
+        let server = Server::new(vec![
+            limits(),
+            reply(200, r#"{"taken":false,"site":null}"#),
+            last,
+        ]);
         let result = server.run(&source, &["--yes"]);
         assert!(!result.status.success());
         assert!(
@@ -452,7 +479,7 @@ fn lost_or_invalid_success_reply_has_an_unknown_result_without_replay() {
             output(&result)
         );
         assert!(!output(&result).contains("Uploaded"));
-        assert_eq!(server.requests.lock().unwrap().len(), 2);
+        assert_eq!(server.requests.lock().unwrap().len(), 3);
     }
 }
 
@@ -460,6 +487,7 @@ fn lost_or_invalid_success_reply_has_an_unknown_result_without_replay() {
 fn server_refusal_is_reported_without_success_or_replay() {
     let (_dir, source) = file("hello");
     let server = Server::new(vec![
+        limits(),
         reply(200, r#"{"taken":false,"site":null}"#),
         reply(
             503,
@@ -470,16 +498,16 @@ fn server_refusal_is_reported_without_success_or_replay() {
     assert!(!result.status.success());
     assert!(output(&result).contains("Another upload"));
     assert!(!output(&result).contains("Uploaded"));
-    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    assert_eq!(server.requests.lock().unwrap().len(), 3);
 }
 
 #[test]
 fn upload_redirect_is_not_followed() {
     let (_dir, source) = file("hello");
-    let server = Server::new(vec![reply(200, r#"{"taken":false,"site":null}"#), Some("HTTP/1.1 307 Temporary Redirect\r\nLocation: /redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into())]);
+    let server = Server::new(vec![limits(), reply(200, r#"{"taken":false,"site":null}"#), Some("HTTP/1.1 307 Temporary Redirect\r\nLocation: /redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into())]);
     let result = server.run(&source, &["--yes"]);
     assert!(!result.status.success());
-    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    assert_eq!(server.requests.lock().unwrap().len(), 3);
 }
 
 #[test]
@@ -496,6 +524,7 @@ fn yes_and_allow_secrets_upload_a_folder_with_warnings() {
     folder["file"] = json!("");
     folder["url"] = json!("https://files.example.com/demo/");
     let server = Server::new(vec![
+        limits(),
         reply(200, r#"{"taken":false,"site":null}"#),
         reply(200, &folder.to_string()),
     ]);
@@ -503,7 +532,7 @@ fn yes_and_allow_secrets_upload_a_folder_with_warnings() {
     assert!(result.status.success(), "{}", output(&result));
     let requests = server.requests.lock().unwrap();
     assert_eq!(
-        requests[1].line,
+        requests[2].line,
         "PUT /api/v1/sites/demo?kind=folder HTTP/1.1\r\n"
     );
 }
@@ -519,11 +548,11 @@ fn invalid_path_check_or_unauthorized_key_never_uploads() {
         reply(200, r#"{"taken":true,"site":null}"#),
         reply(200, "<html>proxy error</html>"),
     ] {
-        let server = Server::new(vec![response]);
+        let server = Server::new(vec![limits(), response]);
         let result = server.run(&source, &["--yes"]);
         assert!(!result.status.success());
         assert!(!output(&result).contains("Uploaded"));
-        assert_eq!(server.requests.lock().unwrap().len(), 1);
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
     }
 }
 
@@ -537,7 +566,11 @@ fn proxy_error_and_server_failure_after_sending_are_unknown() {
             r#"{"error":{"code":"server_error","message":"Something went wrong."}}"#,
         ),
     ] {
-        let server = Server::new(vec![reply(200, r#"{"taken":false,"site":null}"#), response]);
+        let server = Server::new(vec![
+            limits(),
+            reply(200, r#"{"taken":false,"site":null}"#),
+            response,
+        ]);
         let result = server.run(&source, &["--yes"]);
         assert!(!result.status.success());
         assert!(
@@ -545,6 +578,41 @@ fn proxy_error_and_server_failure_after_sending_are_unknown() {
             "{}",
             output(&result)
         );
-        assert_eq!(server.requests.lock().unwrap().len(), 2);
+        assert_eq!(server.requests.lock().unwrap().len(), 3);
     }
+}
+
+#[test]
+fn server_limits_stop_an_upload_before_the_path_check() {
+    let (_dir, source) = file("hello");
+    let server = Server::new(vec![limits_with(3)]);
+    let result = server.run(&source, &["--yes"]);
+    assert!(!result.status.success());
+    assert!(
+        output(&result).contains("More than 3 bytes"),
+        "{}",
+        output(&result)
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn check_uses_the_server_limits_or_the_defaults() {
+    let (_dir, source) = file("hello");
+    let server = Server::new(vec![limits_with(3)]);
+    let result = server.command().arg("check").arg(&source).output().unwrap();
+    assert!(!result.status.success());
+    assert!(
+        output(&result).contains("More than 3 bytes"),
+        "{}",
+        output(&result)
+    );
+    let server = Server::new(vec![reply(500, "down")]);
+    let result = server.command().arg("check").arg(&source).output().unwrap();
+    assert!(result.status.success(), "{}", output(&result));
+    assert!(
+        output(&result).contains("default limits"),
+        "{}",
+        output(&result)
+    );
 }

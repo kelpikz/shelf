@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kelpikz/shelf/server/internal/utils"
 )
@@ -30,6 +31,10 @@ type Config struct {
 	Port                string
 	UploadMinFreeBytes  uint64
 	SiteStorageMaxBytes int64
+	// Upload limits. The CLI reads them from GET /api/v1/limits.
+	UploadMaxBytes         int64 // the .tar.gz
+	UploadMaxUnpackedBytes int64
+	UploadTimeout          time.Duration
 }
 
 // Load reads the config. Values from a local .env file are used only when the
@@ -99,8 +104,28 @@ func Load() (Config, error) {
 	if err != nil || c.SiteStorageMaxBytes < 0 {
 		return Config{}, fmt.Errorf("SITE_STORAGE_MAX_BYTES must be a nonnegative byte count")
 	}
+	if c.UploadMaxBytes, err = positive("UPLOAD_MAX_BYTES", 10<<20); err != nil {
+		return Config{}, err
+	}
+	if c.UploadMaxUnpackedBytes, err = positive("UPLOAD_MAX_UNPACKED_BYTES", 50<<20); err != nil {
+		return Config{}, err
+	}
+	seconds, err := positive("UPLOAD_TIMEOUT_SECONDS", 120)
+	if err != nil {
+		return Config{}, err
+	}
+	c.UploadTimeout = time.Duration(seconds) * time.Second
 
 	return c, nil
+}
+
+// positive reads a whole number above 0, or gives fallback when name is not set.
+func positive(name string, fallback int64) (int64, error) {
+	v, err := strconv.ParseInt(envOr(name, strconv.FormatInt(fallback, 10)), 10, 64)
+	if err != nil || v <= 0 {
+		return 0, fmt.Errorf("%s must be a whole number above 0", name)
+	}
+	return v, nil
 }
 
 // LoadDataDir reads only DATA_DIR. The recovery tools in cmd/ use it, so

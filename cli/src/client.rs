@@ -10,6 +10,8 @@ use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::checks::Limits;
+
 pub struct Client {
     base: String,
     http: reqwest::blocking::Client,
@@ -260,6 +262,22 @@ impl Client {
             .json()?)
     }
 
+    /// The server's upload limits.
+    pub fn limits(&self, key: &str) -> Result<Limits> {
+        let limits: Limits = self
+            .send(Method::GET, "/limits", Some(key), None)?
+            .json()
+            .context("The limits response is not valid.")?;
+        if limits.bytes == 0
+            || limits.entries == 0
+            || limits.packed == 0
+            || limits.timeout_secs == 0
+        {
+            bail!("The limits response is not valid.");
+        }
+        Ok(limits)
+    }
+
     fn site_url(&self, path: &str) -> Result<Url> {
         validate_path(path)?;
         let mut url = Url::parse(&format!("{}/api/v1/sites/", self.base))?;
@@ -326,7 +344,16 @@ impl Client {
         Ok(())
     }
 
-    pub fn upload(&self, key: &str, path: &str, kind: SiteKind, archive: Vec<u8>) -> Result<Site> {
+    /// timeout_secs is the server's upload timeout. The CLI waits 60 s more,
+    /// so the server's own timeout reply can still arrive.
+    pub fn upload(
+        &self,
+        key: &str,
+        path: &str,
+        kind: SiteKind,
+        archive: Vec<u8>,
+        timeout_secs: u64,
+    ) -> Result<Site> {
         let mut url = self.site_url(path)?;
         url.query_pairs_mut().append_pair("kind", kind.as_str());
         let resp = self
@@ -334,7 +361,7 @@ impl Client {
             .put(url)
             .bearer_auth(key)
             .header("Content-Type", "application/gzip")
-            .timeout(Duration::from_secs(180))
+            .timeout(Duration::from_secs(timeout_secs.saturating_add(60)))
             .body(archive)
             .send()
             .context(UNKNOWN_UPLOAD)?;

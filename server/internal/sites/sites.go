@@ -241,7 +241,7 @@ func (s *Sites) unpack(ctx context.Context, dir string, kind Kind, tarGz io.Read
 	// files, the tar headers and padding, and the data after the tar end.
 	unpackedStream := &limitReader{
 		r: gz, n: s.MaxUnpacked + int64(s.MaxFiles+1)*tarOverhead,
-		msg: fmt.Sprintf("more than %d MB after unpacking", s.MaxUnpacked>>20),
+		msg: "more than " + megabytes(s.MaxUnpacked) + " after unpacking",
 	}
 	checkedStream := contextReader{ctx, unpackedStream}
 	tr := tar.NewReader(checkedStream)
@@ -329,7 +329,7 @@ func (s *Sites) unpack(ctx context.Context, dir string, kind Kind, tarGz io.Read
 		// Compare with what is left, not the sum: a huge size makes the sum
 		// overflow and go negative.
 		if h.Size < 0 || h.Size > s.MaxUnpacked-unpacked {
-			return "", badUpload("more than %d MB after unpacking", s.MaxUnpacked>>20)
+			return "", badUpload("more than %s after unpacking", megabytes(s.MaxUnpacked))
 		}
 		unpacked += h.Size
 		if err := writeFile(root, name, tr); err != nil {

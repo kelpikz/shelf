@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
 
 use crate::{links, secrets};
 
@@ -15,15 +16,25 @@ pub enum Kind {
     Folder,
 }
 
+/// The upload limits, from GET /api/v1/limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Limits {
-    pub bytes: u64,     // all files, unpacked
+    #[serde(rename = "max_unpacked_bytes")]
+    pub bytes: u64, // all files, unpacked
+    #[serde(rename = "max_files")]
     pub entries: usize, // files and folders
+    #[serde(rename = "max_upload_bytes")]
+    pub packed: u64, // the .tar.gz
+    #[serde(rename = "upload_timeout_seconds")]
+    pub timeout_secs: u64, // the server's upload timeout
 }
 
-/// The server's limits (server/internal/sites).
-pub const LIMITS: Limits = Limits {
+/// The server's defaults, for `shelf check` without a server.
+pub const DEFAULT_LIMITS: Limits = Limits {
     bytes: 50 << 20,
     entries: 10_000,
+    packed: 10 << 20,
+    timeout_secs: 120,
 };
 
 /// Skipped at any depth, as are names that start with ".". __MACOSX comes
@@ -43,11 +54,7 @@ pub struct Upload {
 }
 
 /// allow_secrets makes a secret a warning, not an error.
-pub fn check(path: &Path, allow_secrets: bool) -> Result<Upload> {
-    check_with(path, &LIMITS, allow_secrets)
-}
-
-fn check_with(path: &Path, limits: &Limits, allow_secrets: bool) -> Result<Upload> {
+pub fn check(path: &Path, limits: &Limits, allow_secrets: bool) -> Result<Upload> {
     // Follows a link: the Owner named this path.
     let meta = fs::metadata(path).with_context(|| format!("Cannot open {}", path.display()))?;
     let mut up = Upload {
@@ -101,7 +108,7 @@ fn check_with(path: &Path, limits: &Limits, allow_secrets: bool) -> Result<Uploa
     }
     if up.bytes > limits.bytes {
         up.errors
-            .push(format!("More than {} MB of files.", limits.bytes >> 20));
+            .push(format!("More than {} of files.", crate::size(limits.bytes)));
     }
     // Only within the limits. Each file is read once: the checks and the pack
     // use the same bytes, so a later change on the disk is not sent unchecked.
@@ -130,7 +137,7 @@ fn check_with(path: &Path, limits: &Limits, allow_secrets: bool) -> Result<Uploa
 fn walk(dir: &Path, prefix: &str, limits: &Limits, up: &mut Upload) -> Result<()> {
     let entries = fs::read_dir(dir).with_context(|| format!("Cannot read {}", dir.display()))?;
     for entry in entries {
-        // Over the limit on files alone: check_with reports it, so stop here
+        // Over the limit on files alone: check reports it, so stop here
         // and do not walk a very large tree.
         if up.files.len() > limits.entries {
             return Ok(());
@@ -207,7 +214,7 @@ mod tests {
             "node_modules/x/index.js",
             "__MACOSX/._a.png",
         ]);
-        let up = check(dir.path(), false).unwrap();
+        let up = check(dir.path(), &DEFAULT_LIMITS, false).unwrap();
         assert_eq!(up.kind, Kind::Folder);
         assert_eq!(up.root, dir.path());
         assert_eq!(up.files, ["css/site.css", "img/a.png", "index.html"]);
@@ -229,22 +236,34 @@ mod tests {
     #[test]
     fn folder_needs_index_html_at_its_top_with_the_exact_case() {
         let nested = tree(&["about/index.html"]);
-        assert_eq!(check(nested.path(), false).unwrap().errors.len(), 1);
+        assert_eq!(
+            check(nested.path(), &DEFAULT_LIMITS, false)
+                .unwrap()
+                .errors
+                .len(),
+            1
+        );
         let upper = tree(&["Index.html"]);
-        assert_eq!(check(upper.path(), false).unwrap().errors.len(), 1);
+        assert_eq!(
+            check(upper.path(), &DEFAULT_LIMITS, false)
+                .unwrap()
+                .errors
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn one_file() {
         let dir = tree(&["notes.pdf", ".env"]);
-        let up = check(&dir.path().join("notes.pdf"), false).unwrap();
+        let up = check(&dir.path().join("notes.pdf"), &DEFAULT_LIMITS, false).unwrap();
         assert_eq!(up.kind, Kind::File);
         assert_eq!(up.root, dir.path());
         assert_eq!(up.files, ["notes.pdf"]);
         assert_eq!(up.bytes, 1);
         assert!(up.errors.is_empty());
 
-        let dotfile = check(&dir.path().join(".env"), false).unwrap();
+        let dotfile = check(&dir.path().join(".env"), &DEFAULT_LIMITS, false).unwrap();
         assert_eq!(dotfile.errors.len(), 1);
     }
 
@@ -255,9 +274,10 @@ mod tests {
         let at_limit = Limits {
             bytes: 2,
             entries: 4,
+            ..DEFAULT_LIMITS
         };
         assert!(
-            check_with(dir.path(), &at_limit, false)
+            check(dir.path(), &at_limit, false)
                 .unwrap()
                 .errors
                 .is_empty()
@@ -265,23 +285,22 @@ mod tests {
         let few = Limits {
             bytes: 2,
             entries: 3,
+            ..DEFAULT_LIMITS
         };
-        assert_eq!(check_with(dir.path(), &few, false).unwrap().errors.len(), 1);
+        assert_eq!(check(dir.path(), &few, false).unwrap().errors.len(), 1);
         let small = Limits {
             bytes: 1,
             entries: 4,
+            ..DEFAULT_LIMITS
         };
-        assert_eq!(
-            check_with(dir.path(), &small, false).unwrap().errors.len(),
-            1
-        );
+        assert_eq!(check(dir.path(), &small, false).unwrap().errors.len(), 1);
     }
 
     #[test]
     fn warns_about_hash_in_a_name() {
         // Windows does not allow "?" in a file name, so only "#" is tested.
         let dir = tree(&["index.html", "photo#1.png"]);
-        let up = check(dir.path(), false).unwrap();
+        let up = check(dir.path(), &DEFAULT_LIMITS, false).unwrap();
         assert_eq!(up.warnings.len(), 1);
         assert!(up.errors.is_empty());
     }
@@ -290,7 +309,7 @@ mod tests {
     fn folder_runs_the_link_checks() {
         let dir = tree(&["index.html"]);
         fs::write(dir.path().join("index.html"), "<img src=\"/a.png\">").unwrap();
-        let up = check(dir.path(), false).unwrap();
+        let up = check(dir.path(), &DEFAULT_LIMITS, false).unwrap();
         assert_eq!(up.warnings.len(), 1);
         assert!(up.warnings[0].starts_with("index.html:1: /a.png"));
     }
@@ -306,12 +325,12 @@ mod tests {
         )
         .unwrap();
 
-        let up = check(dir.path(), false).unwrap();
+        let up = check(dir.path(), &DEFAULT_LIMITS, false).unwrap();
         assert_eq!(up.errors.len(), 1);
         assert!(up.errors[0].starts_with("app.js:3: "));
         assert!(!up.errors[0].contains(&token));
 
-        let allowed = check(dir.path(), true).unwrap();
+        let allowed = check(dir.path(), &DEFAULT_LIMITS, true).unwrap();
         assert!(allowed.errors.is_empty());
         assert_eq!(allowed.warnings.len(), 1);
     }
@@ -329,7 +348,7 @@ mod tests {
             eprintln!("skipped: cannot make a symlink on this computer");
             return;
         }
-        let up = check(dir.path(), false).unwrap();
+        let up = check(dir.path(), &DEFAULT_LIMITS, false).unwrap();
         assert_eq!(up.files, ["data/a.txt", "index.html"]);
         assert_eq!(up.skipped, ["link"]);
     }

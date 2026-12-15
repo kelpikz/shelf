@@ -2,6 +2,7 @@ A Site with one file.
 
 ```console
 $ shelf check notes.txt
+Using the default limits (Could not reach http://127.0.0.1:9).
 ✓ 1 file, 12 bytes ([..] packed). Ready to upload.
 
 ```
@@ -10,6 +11,7 @@ A relative link in a one-file Site goes outside the Site.
 
 ```console
 $ shelf check page.html
+Using the default limits (Could not reach http://127.0.0.1:9).
 ! page.html:1: other.html goes outside this Site. A Site with one file has no other files.
 ✓ 1 file, 31 bytes ([..] packed). Ready to upload.
 
@@ -20,6 +22,7 @@ A dotfile is not uploaded, also when it is named.
 ```console
 $ shelf check .hidden
 ? failed
+Using the default limits (Could not reach http://127.0.0.1:9).
 ✗ .hidden is a dotfile. Dotfiles are not uploaded.
 error: Fix the errors before the upload.
 
@@ -30,6 +33,7 @@ A path that does not exist. The cause text comes from the OS.
 ```console
 $ shelf check missing.txt
 ? failed
+Using the default limits (Could not reach http://127.0.0.1:9).
 error: Cannot open missing.txt
 ...
 

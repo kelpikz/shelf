@@ -7,6 +7,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 var (
@@ -46,6 +47,11 @@ func (s *Sites) Check(ctx context.Context, path string) (Site, bool, error) {
 
 func badUpload(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrBadUpload, fmt.Sprintf(format, args...))
+}
+
+// megabytes gives "50 MB" or "7.5 MB" (1 MB = 1 MiB, as in the CLI).
+func megabytes(n int64) string {
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/(1<<20)), ".0") + " MB"
 }
 
 // Keep archive read errors distinct from filesystem write and close errors

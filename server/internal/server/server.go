@@ -19,7 +19,11 @@ import (
 func New(cfg config.Config, p auth.Provider, sessions *auth.Sessions, cli *auth.CLI, s *sites.Sites) http.Handler {
 	adminHost, filesHost := host(cfg.AdminURL), host(cfg.FilesURL)
 	adminApp := admin.New(cfg.OwnerEmail, cfg.OwnerGitHubID, cfg.AdminURL, cfg.FilesURL, p, sessions, cli, s).Handler()
-	cliAPI := api.New(cfg.AdminURL, cfg.FilesURL, cli, s).Handler()
+	a := api.New(cfg.AdminURL, cfg.FilesURL, cli, s)
+	if cfg.UploadTimeout > 0 {
+		a.UploadTimeout = cfg.UploadTimeout
+	}
+	cliAPI := a.Handler()
 	files := serving.New(s, sessions, cfg.AdminURL, cfg.FilesURL).Handler()
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

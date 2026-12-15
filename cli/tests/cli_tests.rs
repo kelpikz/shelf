@@ -4,5 +4,9 @@
 
 #[test]
 fn cli_tests() {
-    trycmd::TestCases::new().case("tests/cmd/**/*.trycmd");
+    // A server that does not answer, so `shelf check` never uses a real key or server.
+    trycmd::TestCases::new()
+        .env("SHELF_URL", "http://127.0.0.1:9")
+        .env("SHELF_KEY", "shelf_test_key")
+        .case("tests/cmd/**/*.trycmd");
 }

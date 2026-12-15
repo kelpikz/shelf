@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestLoadUploadStorageLimits(t *testing.T) {
 	t.Setenv("OWNER_EMAIL", "owner@example.com")
@@ -82,6 +85,40 @@ func TestLoadChecksOwnerGitHubID(t *testing.T) {
 			}
 			if ok && c.OwnerGitHubID != 583231 {
 				t.Errorf("OwnerGitHubID = %d", c.OwnerGitHubID)
+			}
+		})
+	}
+}
+
+func TestLoadUploadLimits(t *testing.T) {
+	t.Setenv("OWNER_EMAIL", "owner@example.com")
+	t.Setenv("OWNER_GITHUB_ID", "1")
+	t.Setenv("GITHUB_CLIENT_ID", "id")
+	t.Setenv("GITHUB_CLIENT_SECRET", "secret")
+	t.Setenv("ADMIN_URL", "https://admin.example.com")
+	t.Setenv("FILES_URL", "https://files.example.com")
+	for _, tc := range []struct {
+		upload, unpacked, timeout string
+		ok                        bool
+	}{
+		{"", "", "", true}, {"1000", "2000", "300", true},
+		{"0", "", "", false}, {"-1", "", "", false}, {"bad", "", "", false},
+		{"", "0", "", false}, {"", "bad", "", false},
+		{"", "", "0", false}, {"", "", "1.5", false},
+	} {
+		t.Run(tc.upload+"/"+tc.unpacked+"/"+tc.timeout, func(t *testing.T) {
+			t.Setenv("UPLOAD_MAX_BYTES", tc.upload)
+			t.Setenv("UPLOAD_MAX_UNPACKED_BYTES", tc.unpacked)
+			t.Setenv("UPLOAD_TIMEOUT_SECONDS", tc.timeout)
+			c, err := Load()
+			if (err == nil) != tc.ok {
+				t.Fatalf("Load: %v", err)
+			}
+			if tc.upload == "" && tc.ok && (c.UploadMaxBytes != 10<<20 || c.UploadMaxUnpackedBytes != 50<<20 || c.UploadTimeout != 120*time.Second) {
+				t.Fatalf("defaults: %+v", c)
+			}
+			if tc.upload == "1000" && (c.UploadMaxBytes != 1000 || c.UploadMaxUnpackedBytes != 2000 || c.UploadTimeout != 300*time.Second) {
+				t.Fatalf("not loaded: %+v", c)
 			}
 		})
 	}
