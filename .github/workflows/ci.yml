@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Weekly, to find new advisories when no code changes.
+  schedule:
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
@@ -34,7 +37,9 @@ jobs:
             exit 1
           fi
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race ./...
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   cli:
     name: CLI (Rust)
@@ -53,6 +58,30 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+
+  cli-server:
+    name: CLI with server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - run: cargo build --locked
+        working-directory: cli
+      - run: go test -race -run TestRustCLI ./internal/server
+        working-directory: server
+        env:
+          SHELF_CLI_TEST_BIN: ${{ github.workspace }}/cli/target/debug/shelf
 
   docker:
     name: Docker image
