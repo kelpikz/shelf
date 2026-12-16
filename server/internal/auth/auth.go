@@ -46,7 +46,7 @@ func IsOwner(id Identity, ownerEmail string, ownerID int64) bool {
 		return false
 	}
 	for _, e := range id.Emails {
-		if e.Verified && utils.IsASCII(e.Address) && strings.ToLower(e.Address) == strings.ToLower(ownerEmail) {
+		if e.Verified && utils.IsASCII(e.Address) && strings.EqualFold(e.Address, ownerEmail) {
 			return true
 		}
 	}

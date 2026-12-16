@@ -1,0 +1,22 @@
+version: "2"
+
+linters:
+  settings:
+    errcheck:
+      exclude-functions:
+        # defer tx.Rollback() is the usual pattern.
+        - (*database/sql.Tx).Rollback
+        # Response writes after WriteHeader: the error cannot be acted on.
+        - (*bytes.Buffer).WriteTo
+        - (net/http.ResponseWriter).Write
+        - (*encoding/json.Encoder).Encode
+  exclusions:
+    presets:
+      # Close, Flush, os.Remove(All), os.Setenv, fmt.Print*.
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters: [errcheck]
+      # De Morgan rewrite suggestion. Style only.
+      - linters: [staticcheck]
+        text: QF1001

@@ -98,7 +98,14 @@ cd server && go test ./...
 cd cli && cargo test
 ```
 
-CI runs the tests, the format and lint checks, and a Docker build for each pull request.
+To test the real CLI with the real server, build the CLI first:
+
+```sh
+cargo build --manifest-path cli/Cargo.toml
+cd server && SHELF_CLI_TEST_BIN=$PWD/../cli/target/debug/shelf go test -run TestRustCLI ./internal/server
+```
+
+CI runs the tests, the format and lint checks, the race detector, and a Docker build for each pull request. It also checks the Go and Rust dependencies for known security issues, each week too.
 
 ## How it works
 
