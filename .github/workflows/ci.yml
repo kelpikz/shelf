@@ -66,8 +66,10 @@ jobs:
       - run: cargo test --locked
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-audit
+          tool: cargo-audit,cargo-machete
       - run: cargo audit
+      # Unused crates in Cargo.toml. --locked above keeps Cargo.lock in sync.
+      - run: cargo machete
 
   cli-server:
     name: CLI with server
