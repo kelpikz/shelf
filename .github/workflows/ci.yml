@@ -37,6 +37,12 @@ jobs:
             exit 1
           fi
       - run: go vet ./...
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+          working-directory: server
+      - name: go mod tidy
+        run: go mod tidy -diff
       - run: go test -race ./...
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
