@@ -175,6 +175,11 @@ docker compose restart shelf
 At the start, the server saves the current database as a `before-restore-*` backup, then uses the restored one.
 A restore loses all changes made after that backup.
 
+**Warning:** Sites that you uploaded or replaced after the backup are lost, with their files.
+At start, the server deletes Site folders that the restored database does not know.
+A replaced Site points to its old folder, which is already gone, so it shows 404.
+After the restore, upload these Sites again.
+
 To undo the last migration (for example, to go back to an older image):
 
 ```sh

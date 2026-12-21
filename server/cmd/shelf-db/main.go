@@ -58,7 +58,9 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Ready to restore %s.\nRestart the server. It saves the current database as a backup first.\n", src)
+		fmt.Printf("Ready to restore %s.\nRestart the server. It saves the current database as a backup first.\n"+
+			"Warning: Sites uploaded or replaced after this backup are lost, with their files.\n"+
+			"Upload them again after the restart.\n", src)
 		return nil
 	case args[0] == "down" && len(args) == 1:
 		return down(dir, false)
