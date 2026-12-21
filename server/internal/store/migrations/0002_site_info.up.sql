@@ -1,0 +1,3 @@
+ALTER TABLE sites ADD COLUMN name TEXT NOT NULL DEFAULT '';
+ALTER TABLE sites ADD COLUMN description TEXT NOT NULL DEFAULT '';
+UPDATE sites SET name = path;
