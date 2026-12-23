@@ -91,6 +91,19 @@ SHELF_URL=http://localhost:8080 cargo run -- status
 
 With the local settings, the Admin page is at `http://localhost:8080` and the Sites are at `http://files.localhost:8080`.
 
+### Database changes
+
+Each change to the tables is a numbered pair of SQL files in [server/internal/store/migrations/](server/internal/store/migrations/):
+
+```text
+0003_add_tags.up.sql      # the change
+0003_add_tags.down.sql    # undoes the change
+```
+
+- Add a new step with the next number. Never change or delete an `up` file that is on `main`. CI and the server check this.
+- The tests run each `down` file, and check that a new database and an upgraded database have the same tables.
+- The server runs new steps when it starts, after a backup. To see, back up, restore, or undo a change on the server, use `shelf-db`. See [deploy/README.md](deploy/README.md#database-migrations-and-backups).
+
 ### Tests
 
 ```sh

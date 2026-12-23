@@ -50,7 +50,7 @@ If you think of any new features / improvement / suggestions / bugs which you en
 Write a short note about it in docs/suggestions.md 
 
 ## Development Rules
-- Future schema changes must use migrations. Create a data backup first. If the backup fails, stop. Only then change the tables and rows.
+- Each schema change is a new numbered pair in `server/internal/store/migrations/`: `NNNN_name.up.sql` and `NNNN_name.down.sql`. Use the next number. Never change or delete an `up` file that is on `main`; to fix a step, add a new one. The server makes a backup before it runs a step, and stops if the backup fails.
 - Follow TDD, only write necessary tests which test the core functionality of a given module. 
 
 ## Commits

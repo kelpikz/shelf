@@ -38,7 +38,7 @@ docker compose config --quiet
 docker compose build --pull shelf
 ```
 
-The build includes the server and the `logout-all` recovery tool.
+The build includes the server, the `logout-all` recovery tool, and the `shelf-db` database tool.
 The Rust CLI stays on your computer.
 Build on a machine with the same CPU architecture as the droplet.
 If the 1 GB droplet cannot build the image, build it on another Linux Docker host:
@@ -116,7 +116,7 @@ The volume exists outside the container. A replacement container mounts the same
 On the same Docker host, a redeploy keeps the database and Site files.
 Keep the Compose project name `shelf` to use this volume.
 An image rebuild does not change the stored data.
-The new server can change data after it starts, so back up before any future schema migration.
+A new server can run database migrations when it starts. See [Database migrations and backups](#database-migrations-and-backups).
 
 A different Docker host has different volumes. Transfer the data separately if you move to another droplet.
 Docker Desktop stores local volumes in its Linux virtual machine. These volumes do not sync to the droplet.
@@ -137,8 +137,6 @@ docker compose logs --tail=50 shelf
 ```
 
 Expect a short outage during the update.
-Before a future schema migration, stop shelf and back up the complete data volume.
-If the backup fails, stop the update. Do not copy only `shelf.db` while SQLite is running.
 
 To end all browser sessions with the existing recovery tool:
 
@@ -148,6 +146,67 @@ docker compose exec shelf /app/logout-all
 
 This command changes the database. It also ends the linked Owner viewing sessions.
 It does not cancel CLI keys.
+
+## Database migrations and backups
+
+When the server starts, it runs the pending migrations.
+If the database already exists, it first makes a backup in `/data/backups/`.
+If the backup fails, the server stops and changes nothing.
+The server keeps the newest 5 of these `auto-*` backups.
+
+The server does not start if the database does not match its migrations.
+For example, the database is newer than the image, or an old migration was changed.
+The log shows the cause. Nothing is changed.
+
+Use `shelf-db` to see the state and to make, restore, or undo changes:
+
+```sh
+docker compose exec shelf /app/shelf-db status    # migrations, backups, waiting restore
+docker compose exec shelf /app/shelf-db backup    # a manual backup; the server can run
+```
+
+To restore a backup:
+
+```sh
+docker compose exec shelf /app/shelf-db restore manual-20261221-063102.db
+docker compose restart shelf
+```
+
+At the start, the server saves the current database as a `before-restore-*` backup, then uses the restored one.
+A restore loses all changes made after that backup.
+
+**Warning:** Sites that you uploaded or replaced after the backup are lost, with their files.
+At start, the server deletes Site folders that the restored database does not know.
+A replaced Site points to its old folder, which is already gone, so it shows 404.
+After the restore, upload these Sites again.
+
+To undo the last migration (for example, to go back to an older image):
+
+```sh
+docker compose stop shelf
+docker compose run --rm --entrypoint /app/shelf-db shelf down          # shows what it undoes
+docker compose run --rm --entrypoint /app/shelf-db shelf down --yes
+```
+
+Run `down` with the newer image, because the older image does not know the newer migrations.
+Then start the older image. `down` makes a `before-down-*` backup first.
+An undo can lose data, for example the values in a column that it removes.
+
+Only `auto-*` backups are removed. Delete old `manual-*`, `before-down-*`, and `before-restore-*` backups yourself.
+Old `shelf.db.bak-*` files from the earlier migration system are next to `shelf.db`. You can delete them.
+
+These backups hold only the database, and they are on the same volume.
+They do not hold the Site files, and a disk failure loses them too.
+To keep a full copy somewhere else, stop shelf and copy the complete volume:
+
+```sh
+docker compose stop shelf
+docker run --rm -v shelf_data:/data:ro -v "$PWD":/backup busybox \
+  tar czf /backup/shelf-data-$(date +%F).tar.gz -C /data .
+docker compose start shelf
+```
+
+Then copy the `.tar.gz` file off the droplet. Do not copy only `shelf.db` while SQLite is running.
 
 ## References
 

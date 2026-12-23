@@ -44,6 +44,20 @@ jobs:
       - name: go mod tidy
         run: go mod tidy -diff
       - run: go test -race ./...
+      # A PR must add a new migration, never change one that is on the base branch.
+      # On a pull_request, HEAD is the merge of the PR into the base branch.
+      - name: Old migrations unchanged
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_REF"
+          changed=$(git diff --name-only --diff-filter=DMRT FETCH_HEAD HEAD -- 'internal/store/migrations/*.up.sql')
+          if [ -n "$changed" ]; then
+            echo "These migrations are already on $BASE_REF. Add a new step instead:"
+            echo "$changed"
+            exit 1
+          fi
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
