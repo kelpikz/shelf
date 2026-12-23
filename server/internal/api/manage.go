@@ -19,7 +19,7 @@ func (a *API) listSites(w http.ResponseWriter, r *http.Request) {
 			result = append(result, a.siteResponse(site))
 		}
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeConditionalJSON(w, r, result)
 }
 
 func (a *API) updateSite(w http.ResponseWriter, r *http.Request) {
