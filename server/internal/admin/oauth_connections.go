@@ -5,7 +5,7 @@ import "net/http"
 func (a *App) oauthConnections(w http.ResponseWriter, r *http.Request) {
 	sess, ok := a.session(w, r)
 	if !ok {
-		http.Redirect(w, r, "/login", 303)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
 	connections, err := a.OAuth.Connections(r.Context())
@@ -32,5 +32,5 @@ func (a *App) oauthRevokeConnection(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, err)
 		return
 	}
-	http.Redirect(w, r, "/oauth/connections", 303)
+	http.Redirect(w, r, "/oauth/connections", http.StatusSeeOther)
 }
