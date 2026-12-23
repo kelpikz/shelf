@@ -81,7 +81,7 @@ func (a *App) validOAuthRequest(q url.Values) bool {
 
 func (a *App) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 	if !isPageVisit(r) {
-		http.Error(w, "Forbidden", 403)
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
@@ -121,7 +121,7 @@ func (a *App) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 	sess, ok := a.session(w, r)
 	if !ok {
 		http.SetCookie(w, &http.Cookie{Name: oauthNextCookie, Value: id, Path: "/", MaxAge: 600, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-		http.Redirect(w, r, "/login", 303)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
 	// Keep the same-origin policy from securityHeaders. A no-referrer
@@ -189,7 +189,7 @@ func (a *App) oauthDecision(w http.ResponseWriter, r *http.Request) {
 	allowOAuthCallback(w, pending.RedirectURI)
 	target, _ := url.Parse(pending.RedirectURI)
 	target.RawQuery = result.Encode()
-	http.Redirect(w, r, target.String(), 303)
+	http.Redirect(w, r, target.String(), http.StatusSeeOther)
 }
 
 // Browsers can apply the consent page's form-action policy to a POST redirect.
