@@ -1,5 +1,6 @@
-// Command logout-all ends every Admin page session. Use it when no browser is
-// logged in, for example after a lost laptop. It needs only DATA_DIR.
+// Command logout-all ends every Admin page session and MCP connection. Use it
+// when no browser is logged in, for example after a lost laptop. It needs only
+// DATA_DIR.
 package main
 
 import (
@@ -28,4 +29,10 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Printf("Ended %d Admin page sessions.\n", n)
+
+	n, err = auth.NewOAuth(db).RevokeAll(context.Background())
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("Revoked %d MCP connections.\n", n)
 }
