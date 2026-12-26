@@ -79,7 +79,7 @@ func TestOAuthRequiresOwnerApprovalAndRejectsUnsafeRequests(t *testing.T) {
 	loginReq.AddCookie(c)
 	loginReq.AddCookie(next)
 	resp = do(h, loginReq)
-	if !strings.HasPrefix(resp.Header.Get("Location"), "/oauth/authorize?request=") {
+	if !strings.HasPrefix(resp.Header.Get("Location"), "/oauth/authorize?client_id=") {
 		t.Fatal("login did not resume OAuth")
 	}
 	request := httptest.NewRequest("GET", adminURL+resp.Header.Get("Location"), nil)
@@ -262,7 +262,7 @@ func TestOAuthGitHubLoginResumesApprovalOnlyForOwner(t *testing.T) {
 				}
 				return
 			}
-			if !strings.HasPrefix(resp.Header.Get("Location"), "/oauth/authorize?request=") {
+			if !strings.HasPrefix(resp.Header.Get("Location"), "/oauth/authorize?client_id=") {
 				t.Fatal("login lost the approval request")
 			}
 			approval := httptest.NewRequest("GET", adminURL+resp.Header.Get("Location"), nil)
@@ -273,5 +273,20 @@ func TestOAuthGitHubLoginResumesApprovalOnlyForOwner(t *testing.T) {
 				t.Fatal("Owner approval missing")
 			}
 		})
+	}
+}
+
+func TestOAuthVisitorsCannotFillPendingRequests(t *testing.T) {
+	h, c, _ := oauthApp(t)
+	path := adminURL + "/oauth/authorize?" + authorizationQuery().Encode()
+	for range 101 { // one more than the limit in OAuth.Start
+		if resp := do(h, httptest.NewRequest("GET", path, nil)); resp.StatusCode != 303 {
+			t.Fatalf("visitor: %d", resp.StatusCode)
+		}
+	}
+	r := httptest.NewRequest("GET", path, nil)
+	r.AddCookie(c)
+	if resp := do(h, r); resp.StatusCode != 200 {
+		t.Fatalf("Owner is blocked: %d", resp.StatusCode)
 	}
 }

@@ -16,9 +16,11 @@ import (
 
 const oauthNextCookie = "__Host-shelf_oauth_next"
 
-func loginContinuation(r *http.Request) string {
-	if c, err := r.Cookie(oauthNextCookie); err == nil && validOAuthSecret(c.Value, 43, 43) {
-		return "/oauth/authorize?request=" + url.QueryEscape(c.Value)
+func (a *App) loginContinuation(r *http.Request) string {
+	if c, err := r.Cookie(oauthNextCookie); err == nil {
+		if q, err := url.ParseQuery(c.Value); err == nil && a.validOAuthRequest(q) {
+			return "/oauth/authorize?" + q.Encode()
+		}
 	}
 	return viewContinuation(r)
 }
@@ -85,49 +87,26 @@ func (a *App) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || !uniqueValues(q) || len(r.URL.RawQuery) > 4096 {
-		oauthError(w, 400, "invalid_request")
-		return
-	}
-	id := q.Get("request")
-	if id == "" {
-		if !a.validOAuthRequest(q) {
-			oauthError(w, 400, "invalid_request")
-			return
-		}
-		id, err = a.OAuth.Start(r.Context(), auth.OAuthRequest{ClientID: q.Get("client_id"), RedirectURI: q.Get("redirect_uri"), Resource: q.Get("resource"), Scope: q.Get("scope"), State: q.Get("state"), Challenge: q.Get("code_challenge")})
-		if err != nil {
-			a.serverError(w, err)
-			return
-		}
-	} else if len(q) != 1 || !validOAuthSecret(id, 43, 43) {
-		oauthError(w, 400, "invalid_request")
-		return
-	}
-	pending, err := a.OAuth.Pending(r.Context(), id)
-	if errors.Is(err, auth.ErrOAuthGrant) {
-		oauthError(w, 400, "invalid_request")
-		return
-	}
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	// Configuration changes must not keep old redirect or resource grants alive.
-	if pending.ClientID != a.MCPClientID || pending.Resource != a.MCPResource || !slices.Contains(a.MCPRedirectURIs, pending.RedirectURI) {
+	if err != nil || len(r.URL.RawQuery) > 4096 || !a.validOAuthRequest(q) {
 		oauthError(w, 400, "invalid_request")
 		return
 	}
 	sess, ok := a.session(w, r)
 	if !ok {
-		http.SetCookie(w, &http.Cookie{Name: oauthNextCookie, Value: id, Path: "/", MaxAge: 600, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+		// Store nothing before the login: Visitors could fill the pending requests.
+		http.SetCookie(w, &http.Cookie{Name: oauthNextCookie, Value: q.Encode(), Path: "/", MaxAge: 600, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	id, err := a.OAuth.Start(r.Context(), auth.OAuthRequest{ClientID: q.Get("client_id"), RedirectURI: q.Get("redirect_uri"), Resource: q.Get("resource"), Scope: q.Get("scope"), State: q.Get("state"), Challenge: q.Get("code_challenge")})
+	if err != nil {
+		a.serverError(w, err)
 		return
 	}
 	// Keep the same-origin policy from securityHeaders. A no-referrer
 	// consent page makes browser form POSTs send Origin: null.
-	allowOAuthCallback(w, pending.RedirectURI)
-	a.render(w, 200, "oauth.html", map[string]any{"Request": id, "Client": pending.ClientID, "Redirect": pending.RedirectURI, "CSRF": sess.CSRF})
+	allowOAuthCallback(w, q.Get("redirect_uri"))
+	a.render(w, 200, "oauth.html", map[string]any{"Request": id, "Client": q.Get("client_id"), "Redirect": q.Get("redirect_uri"), "CSRF": sess.CSRF})
 }
 
 func oauthForm(w http.ResponseWriter, r *http.Request) bool {
