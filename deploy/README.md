@@ -138,7 +138,7 @@ docker compose logs --tail=50 shelf
 
 Expect a short outage during the update.
 
-To end all browser sessions with the existing recovery tool:
+To end all browser sessions and MCP connections with the existing recovery tool:
 
 ```sh
 docker compose exec shelf /app/logout-all

@@ -128,6 +128,7 @@ ChatGPT cannot reach a loopback endpoint on your computer. A remote test needs H
 
 GitHub login sessions, CLI keys, and MCP grants are separate. Logging out of the Admin page does not revoke MCP grants.
 Use **Manage MCP connections** on the Admin page to revoke them.
+The `logout-all` recovery tool also revokes all of them.
 
 ## Run the checks
 

@@ -165,3 +165,41 @@ func TestOAuthRequestAndCodeExpiry(t *testing.T) {
 		t.Fatal("expired code accepted")
 	}
 }
+
+func TestOAuthRevokeAll(t *testing.T) {
+	o := newOAuthTest(t)
+	ctx := context.Background()
+	r, first := issueOAuth(t, o)
+	_, second := issueOAuth(t, o)
+	request, err := o.Start(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, err := o.Start(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := o.Approve(ctx, approved)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n, err := o.RevokeAll(ctx); err != nil || n != 2 {
+		t.Fatalf("RevokeAll: %d, %v", n, err)
+	}
+	for _, tokens := range []OAuthTokens{first, second} {
+		if _, err := o.Check(ctx, tokens.AccessToken, r.Resource); !errors.Is(err, ErrOAuthGrant) {
+			t.Errorf("access token still works: %v", err)
+		}
+		if _, err := o.Refresh(ctx, tokens.RefreshToken, r.ClientID, r.Resource); !errors.Is(err, ErrOAuthGrant) {
+			t.Errorf("refresh token still works: %v", err)
+		}
+	}
+	_, verifier := oauthRequest()
+	if _, err := o.Exchange(ctx, code, r.ClientID, r.RedirectURI, r.Resource, verifier); !errors.Is(err, ErrOAuthGrant) {
+		t.Errorf("approved code still works: %v", err)
+	}
+	if _, err := o.Pending(ctx, request); !errors.Is(err, ErrOAuthGrant) {
+		t.Errorf("waiting request still works: %v", err)
+	}
+}
