@@ -5,7 +5,6 @@ Upload files and folders to shelf.
 Usage: shelf[EXE] <COMMAND>
 
 Commands:
-  mcp        Serve the authenticated MCP endpoint (settings come from env variables)
   list       List Public, Unlisted, and Private Sites
   public     Make a Site Public
   unlisted   Make a Site Unlisted: open with the link, not on the Index page

@@ -2373,24 +2373,18 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
- "axum",
  "clap",
  "dirs",
- "dotenvy",
  "flate2",
  "gethostname",
  "keyring",
  "open",
  "reqwest",
- "rmcp",
  "serde",
  "serde_json",
  "shelf-core",
  "tar",
  "tempfile",
- "tokio",
- "tower",
- "tower-http",
  "trycmd",
 ]
 
@@ -2407,6 +2401,24 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
+]
+
+[[package]]
+name = "shelf-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "dotenvy",
+ "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "shelf-core",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tower-http",
 ]
 
 [[package]]

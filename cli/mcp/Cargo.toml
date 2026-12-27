@@ -1,0 +1,20 @@
+[package]
+name = "shelf-mcp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum = "0.8.9"
+dotenvy = "0.15.7"
+reqwest.workspace = true
+rmcp = { version = "3.10.0", features = ["server", "transport-streamable-http-server"] }
+serde.workspace = true
+serde_json.workspace = true
+shelf-core.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+tower-http = { version = "0.6.11", features = ["limit"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }

@@ -39,7 +39,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked -p shelf --target ${{ matrix.target }}
 
       - name: Pack
         run: |

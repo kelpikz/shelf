@@ -2,6 +2,7 @@ mod auth;
 #[cfg(test)]
 mod tests;
 
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -23,6 +24,7 @@ use rmcp::{
     },
 };
 use serde_json::json;
+use shelf_core::util;
 
 use auth::{Identity, Settings};
 
@@ -215,7 +217,21 @@ async fn check_address(
     response
 }
 
-pub fn run() -> Result<()> {
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            // The same text as an error of the CLI.
+            eprintln!("error: {e}");
+            for cause in e.chain().skip(1) {
+                eprintln!("  {cause}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
     let config = Settings::load()?;
     let bind = config.bind;
     let runtime = tokio::runtime::Runtime::new()?;

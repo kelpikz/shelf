@@ -57,10 +57,10 @@ Then, from the repo root:
 
 ```bash
 cd cli
-cargo run -- mcp
+cargo run -p shelf-mcp
 ```
 
-`shelf mcp` reads `.env` from the current folder. The other `shelf` commands do not.
+`shelf-mcp` reads `.env` from the current folder. The `shelf` command does not.
 
 Set the numeric ID to the same account as Shelf's Owner setting.
 This is an account ID, not a GitHub token. The Rust process does not read `server/.env` or need the GitHub client secret.

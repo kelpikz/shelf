@@ -9,8 +9,7 @@ fn mcp_reads_dotenv() {
         "OWNER_GITHUB_ID=1\nSHELF_MCP_BIND=bad\n",
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_shelf"))
-        .arg("mcp")
+    let out = Command::new(env!("CARGO_BIN_EXE_shelf-mcp"))
         .current_dir(dir.path())
         .env_remove("OWNER_GITHUB_ID")
         .env_remove("SHELF_MCP_BIND")
