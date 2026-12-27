@@ -1,0 +1,6 @@
+[advisories]
+ignore = [
+    # zbus 5: a bad D-Bus message can drop the connection (local DoS, Linux only).
+    # Stable keyring 4 needs zbus 5; the fix is in 6.9.0. Remove when keyring moves to it.
+    "RUSTSEC-2026-0724",
+]
