@@ -52,7 +52,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /cli/approve/{step}", a.cliApproveStep)
 	mux.HandleFunc("POST /cli/keys/{id}/revoke", a.revokeKey)
 	mux.HandleFunc("POST /cli/keys/{id}/update", a.updateKey)
-	if a.OAuth != nil && a.MCPResource != "" {
+	if a.mcpEnabled() {
 		mux.HandleFunc("GET /.well-known/oauth-authorization-server", a.oauthMetadata)
 		mux.HandleFunc("GET /.well-known/oauth-protected-resource", a.oauthResourceMetadata)
 		mux.HandleFunc("GET /oauth/authorize", a.oauthAuthorize)
@@ -60,12 +60,13 @@ func (a *App) Handler() http.Handler {
 		mux.HandleFunc("POST /oauth/token", a.oauthToken)
 		mux.HandleFunc("POST /oauth/revoke", a.oauthRevoke)
 		mux.HandleFunc("GET /oauth/session", a.oauthSession)
-		mux.HandleFunc("GET /oauth/connections", a.oauthConnections)
 		mux.HandleFunc("POST /oauth/connections/{id}/revoke", a.oauthRevokeConnection)
 	}
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	return securityHeaders(mux)
 }
+
+func (a *App) mcpEnabled() bool { return a.OAuth != nil && a.MCPResource != "" }
 
 func (a *App) home(w http.ResponseWriter, r *http.Request) {
 	sess, ok := a.session(w, r)
@@ -104,8 +105,15 @@ func (a *App) home(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, err)
 		return
 	}
+	var connections []auth.OAuthConnection
+	if a.mcpEnabled() {
+		if connections, err = a.OAuth.Connections(r.Context()); err != nil {
+			a.serverError(w, err)
+			return
+		}
+	}
 	a.render(w, http.StatusOK, "sites.html", map[string]any{
 		"Session": sess, "Sites": live, "Archived": archived, "Keys": keys, "FilesURL": a.FilesURL,
-		"Now": a.CLI.Now(), "Error": siteErrors[r.URL.Query().Get("error")], "MCPEnabled": a.OAuth != nil && a.MCPResource != "",
+		"Now": a.CLI.Now(), "Error": siteErrors[r.URL.Query().Get("error")], "MCPEnabled": a.mcpEnabled(), "Connections": connections,
 	})
 }

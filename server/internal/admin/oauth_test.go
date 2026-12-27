@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/kelpikz/shelf/server/internal/auth"
+	"github.com/kelpikz/shelf/server/internal/sites"
 	"github.com/kelpikz/shelf/server/internal/store"
 )
 
@@ -23,7 +24,8 @@ func oauthApp(t *testing.T) (http.Handler, *http.Cookie, string) {
 
 func oauthAppAs(t *testing.T, identity auth.Identity) (http.Handler, *http.Cookie, string) {
 	t.Helper()
-	db, err := store.Open(t.TempDir())
+	dir := t.TempDir()
+	db, err := store.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +35,7 @@ func oauthAppAs(t *testing.T, identity auth.Identity) (http.Handler, *http.Cooki
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(owner, 1, adminURL, filesURL, &fakeGitHub{id: identity}, sessions, auth.NewCLI(db), nil)
+	a := New(owner, 1, adminURL, filesURL, &fakeGitHub{id: identity}, sessions, auth.NewCLI(db), sites.New(db, dir))
 	a.OAuth = auth.NewOAuth(db)
 	a.MCPResource = "http://localhost:8081/mcp"
 	a.MCPClientID = "shelf-mcp"
@@ -122,7 +124,7 @@ func TestOAuthRequiresOwnerApprovalAndRejectsUnsafeRequests(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("session: %d", resp.StatusCode)
 	}
-	connections := httptest.NewRequest("GET", adminURL+"/oauth/connections", nil)
+	connections := httptest.NewRequest("GET", adminURL+"/", nil)
 	connections.AddCookie(c)
 	page := do(h, connections)
 	contents, _ := io.ReadAll(page.Body)
@@ -140,7 +142,7 @@ func TestOAuthRequiresOwnerApprovalAndRejectsUnsafeRequests(t *testing.T) {
 	ownerRevoke := formRequest(path, url.Values{"csrf": {csrf}})
 	ownerRevoke.AddCookie(c)
 	ownerRevoke.Header.Set("Origin", adminURL)
-	if do(h, ownerRevoke).StatusCode != 303 {
+	if resp := do(h, ownerRevoke); resp.StatusCode != 303 || resp.Header.Get("Location") != "/" {
 		t.Fatal("Owner could not revoke grant")
 	}
 	if do(h, check).StatusCode != 401 {
