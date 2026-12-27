@@ -28,6 +28,7 @@ type Config struct {
 	// "https://files.ajitha.fyi". It has no path and no trailing slash.
 	FilesURL            string
 	DataDir             string
+	BindAddr            string // empty means all addresses
 	Port                string
 	UploadMinFreeBytes  uint64
 	SiteStorageMaxBytes int64
@@ -51,6 +52,7 @@ func Load() (Config, error) {
 		AdminURL:           strings.TrimSuffix(os.Getenv("ADMIN_URL"), "/"),
 		FilesURL:           strings.TrimSuffix(os.Getenv("FILES_URL"), "/"),
 		DataDir:            dataDir(),
+		BindAddr:           os.Getenv("BIND_ADDR"),
 		Port:               envOr("PORT", "8080"),
 	}
 
