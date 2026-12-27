@@ -1,0 +1,46 @@
+```
+$ shelf --help
+Upload files and folders to shelf.
+
+Usage: shelf[EXE] <COMMAND>
+
+Commands:
+  mcp        Serve the authenticated MCP endpoint (settings come from env variables)
+  list       List Public, Unlisted, and Private Sites
+  public     Make a Site Public
+  unlisted   Make a Site Unlisted: open with the link, not on the Index page
+  private    Make a Site Private
+  archive    Take a Site offline for Visitors
+  unarchive  Put an Archived Site back online
+  delete     Delete a Site and its files. Type its path to confirm
+  info       Show or change the name and description of a Site
+  login      Log in through the browser
+  logout     Cancel the key and delete it from this computer
+  status     Show if you are logged in, and when the key ends
+  set        Change a setting of this computer's key
+  check      Run the Upload checks on a file or a folder. Sends no files
+  upload     Upload a file or a folder to a Site
+  config     Show or change the settings of this CLI, for example the server
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+
+$ shelf upload --help
+Upload a file or a folder to a Site
+
+Usage: shelf[EXE] upload [OPTIONS] <SOURCE> <PATH>
+
+Arguments:
+  <SOURCE>  The local file or folder
+  <PATH>    The Site path, for example notes
+
+Options:
+      --yes                        Accept warning and replacement prompts
+      --allow-secrets              Show found secrets as warnings, not errors
+      --name <NAME>                Set the name of the Site
+      --description <DESCRIPTION>  Set the description of the Site
+  -h, --help                       Print help
+
+```
