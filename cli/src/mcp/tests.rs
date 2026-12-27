@@ -106,7 +106,7 @@ fn token_identity_must_match_issuer_owner_audience_expiry_and_scope() {
         sub: "1".into(),
         aud: config.resource.clone(),
         scope: "shelf:read".into(),
-        expires_at: crate::now() + 60,
+        expires_at: crate::util::now() + 60,
     };
     assert!(config.accepts(&valid()));
     for field in ["iss", "sub", "aud", "scope", "expires"] {
@@ -116,7 +116,7 @@ fn token_identity_must_match_issuer_owner_audience_expiry_and_scope() {
             "sub" => identity.sub = "2".into(),
             "aud" => identity.aud = "other".into(),
             "scope" => identity.scope = "shelf:reader".into(),
-            _ => identity.expires_at = crate::now() - 1,
+            _ => identity.expires_at = crate::util::now() - 1,
         }
         assert!(!config.accepts(&identity), "accepted wrong {field}");
     }
@@ -146,7 +146,7 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
         let revoked=revoked_copy.clone();let issuer=issuer_copy.clone();
         async move {
             if revoked.load(Ordering::SeqCst)||headers.get("authorization").and_then(|h|h.to_str().ok())!=Some("Bearer test-opaque-token") {return StatusCode::UNAUTHORIZED.into_response()}
-            Json(json!({"iss":issuer,"sub":"1","aud":"https://mcp.example/mcp","scope":"shelf:read","expires_at":crate::now()+60})).into_response()
+            Json(json!({"iss":issuer,"sub":"1","aud":"https://mcp.example/mcp","scope":"shelf:read","expires_at":crate::util::now()+60})).into_response()
         }
     }));
     let server = tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });

@@ -77,7 +77,7 @@ impl Settings {
         identity.iss == self.issuer
             && identity.sub == self.owner
             && identity.aud == self.resource
-            && identity.expires_at > crate::now()
+            && identity.expires_at > crate::util::now()
             && identity
                 .scope
                 .split_ascii_whitespace()
