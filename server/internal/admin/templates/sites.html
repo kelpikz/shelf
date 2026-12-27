@@ -72,6 +72,28 @@
   <p class="muted small">No CLI keys.</p>
   {{end}}
 
+  {{if .MCPEnabled}}
+  <h2>MCP connections</h2>
+  <p class="muted">AI apps that can use Shelf through MCP. Each connection lasts 30 days.</p>
+  {{if .Connections}}
+  <section class="card list">
+    {{range .Connections}}
+    <div class="site">
+      <div class="site-info">
+        <strong>{{.ClientID}}</strong>
+        <span class="muted small">{{if eq .Scope "shelf:read"}}can check status{{else}}{{.Scope}}{{end}} · <span title="{{.ExpiresAt.UTC.Format "2 Jan 2006, 15:04"}} UTC">{{endsIn $.Now .ExpiresAt}}</span></span>
+      </div>
+      <div class="site-actions">
+        <form method="post" action="/oauth/connections/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.Session.CSRF}}"><button class="btn btn-ghost btn-small">Cancel</button></form>
+      </div>
+    </div>
+    {{end}}
+  </section>
+  {{else}}
+  <p class="muted small">No MCP connections.</p>
+  {{end}}
+  {{end}}
+
   <section class="card setting">
     <div>
       <h2>Log out all browsers</h2>

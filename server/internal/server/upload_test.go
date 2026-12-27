@@ -285,7 +285,7 @@ func TestAPIGivesUploadLimits(t *testing.T) {
 	key := ts.apiKey(t, "laptop")
 	ts.sites.MaxUpload, ts.sites.MaxUnpacked = 1000, 2000
 	cfg := config.Config{OwnerEmail: owner, OwnerGitHubID: 1, AdminURL: adminURL, FilesURL: filesURL, UploadTimeout: 300 * time.Second}
-	ts.h = New(cfg, fakeGitHub{}, ts.sessions, ts.cli, ts.sites)
+	ts.h = New(cfg, fakeGitHub{}, ts.sessions, ts.cli, ts.sites, nil)
 	if resp := ts.api("GET", "/limits", "", nil); resp.StatusCode != 401 {
 		t.Fatalf("no key: %d", resp.StatusCode)
 	}
