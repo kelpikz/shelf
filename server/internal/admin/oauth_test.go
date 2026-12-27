@@ -151,12 +151,36 @@ func TestOAuthRequiresOwnerApprovalAndRejectsUnsafeRequests(t *testing.T) {
 	if do(h, formRequest("/oauth/token", values)).StatusCode != 400 {
 		t.Fatal("code replay accepted")
 	}
-	resp = do(h, formRequest("/oauth/revoke", url.Values{"client_id": {"shelf-mcp"}, "token": {tokens.RefreshToken}}))
-	if resp.StatusCode != 200 {
-		t.Fatal("revoke failed")
+}
+
+func TestOAuthClientRevokeEndsConnection(t *testing.T) {
+	h, c, csrf := oauthApp(t)
+	r := httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+authorizationQuery().Encode(), nil)
+	r.AddCookie(c)
+	body, _ := io.ReadAll(do(h, r).Body)
+	match := regexp.MustCompile(`name="request" value="([^"]+)"`).FindSubmatch(body)
+	if len(match) != 2 {
+		t.Fatal("consent page missing")
 	}
-	if do(h, check).StatusCode != 401 {
-		t.Fatal("revoked token accepted")
+	approve := formRequest("/oauth/authorize", url.Values{"request": {string(match[1])}, "csrf": {csrf}, "decision": {"approve"}})
+	approve.Header.Set("Origin", adminURL)
+	approve.AddCookie(c)
+	redirect, _ := url.Parse(do(h, approve).Header.Get("Location"))
+	resp := do(h, formRequest("/oauth/token", url.Values{"grant_type": {"authorization_code"}, "client_id": {"shelf-mcp"}, "code": {redirect.Query().Get("code")}, "redirect_uri": {"http://localhost:8091/callback"}, "resource": {"http://localhost:8081/mcp"}, "code_verifier": {strings.Repeat("v", 43)}}))
+	var tokens auth.OAuthTokens
+	if err := json.NewDecoder(resp.Body).Decode(&tokens); err != nil {
+		t.Fatal(err)
+	}
+	check := httptest.NewRequest("GET", adminURL+"/oauth/session?resource="+url.QueryEscape("http://localhost:8081/mcp"), nil)
+	check.Header.Set("Authorization", "Bearer "+tokens.AccessToken)
+	if resp := do(h, check); resp.StatusCode != 200 {
+		t.Fatalf("token before revoke: %d", resp.StatusCode)
+	}
+	if resp := do(h, formRequest("/oauth/revoke", url.Values{"client_id": {"shelf-mcp"}, "token": {tokens.RefreshToken}})); resp.StatusCode != 200 {
+		t.Fatalf("revoke: %d", resp.StatusCode)
+	}
+	if resp := do(h, check); resp.StatusCode != 401 {
+		t.Fatalf("token after revoke: %d", resp.StatusCode)
 	}
 }
 
@@ -173,14 +197,17 @@ func TestOAuthDiscoveryAndAccessIsolation(t *testing.T) {
 	if resp = do(h, r); resp.StatusCode != 401 {
 		t.Fatal("browser cookie accepted as OAuth token")
 	}
-	if !strings.Contains(resp.Header.Get("WWW-Authenticate"), "resource_metadata=") {
-		t.Fatal("discovery challenge missing")
+	// Only the MCP server publishes its resource metadata.
+	if resp = do(h, httptest.NewRequest("GET", adminURL+"/.well-known/oauth-protected-resource", nil)); resp.StatusCode != 404 {
+		t.Fatalf("resource metadata on the admin host: %d", resp.StatusCode)
 	}
 }
 
 func TestOAuthConsentKeepsBrowserFormOriginAndRejectsUntrustedPosts(t *testing.T) {
 	h, c, csrf := oauthApp(t)
-	r := httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+authorizationQuery().Encode(), nil)
+	q := authorizationQuery()
+	q.Del("state")
+	r := httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+q.Encode(), nil)
 	r.AddCookie(c)
 	page := do(h, r)
 	body, err := io.ReadAll(page.Body)
@@ -224,6 +251,9 @@ func TestOAuthConsentKeepsBrowserFormOriginAndRejectsUntrustedPosts(t *testing.T
 	redirect, err := url.Parse(resp.Header.Get("Location"))
 	if err != nil || redirect.Query().Get("code") == "" {
 		t.Fatal("authorization code missing")
+	}
+	if redirect.Query().Has("state") {
+		t.Fatal("callback has a state the client did not send")
 	}
 	if resp.Header.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatal("callback redirect must not leak its authorization code through Referer")

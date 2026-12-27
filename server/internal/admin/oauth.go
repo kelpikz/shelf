@@ -48,10 +48,6 @@ func (a *App) oauthMetadata(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (a *App) oauthResourceMetadata(w http.ResponseWriter, r *http.Request) {
-	oauthJSON(w, 200, map[string]any{"resource": a.MCPResource, "authorization_servers": []string{a.AdminURL}, "scopes_supported": []string{"shelf:read"}, "bearer_methods_supported": []string{"header"}})
-}
-
 func uniqueValues(values url.Values) bool {
 	for _, v := range values {
 		if len(v) != 1 {
@@ -144,7 +140,10 @@ func (a *App) oauthDecision(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_request")
 		return
 	}
-	result := url.Values{"state": {pending.State}, "iss": {a.AdminURL}}
+	result := url.Values{"iss": {a.AdminURL}}
+	if pending.State != "" {
+		result.Set("state", pending.State)
+	}
 	switch r.PostForm.Get("decision") {
 	case "approve":
 		code, _, err := a.OAuth.Approve(r.Context(), id)
@@ -248,12 +247,12 @@ func (a *App) oauthSession(w http.ResponseWriter, r *http.Request) {
 	header := r.Header.Get("Authorization")
 	scheme, token, ok := strings.Cut(header, " ")
 	if len(r.Header.Values("Authorization")) != 1 || !ok || !strings.EqualFold(scheme, "Bearer") || len(token) > 256 || token == "" {
-		a.oauthChallenge(w)
+		oauthChallenge(w)
 		return
 	}
 	session, err := a.OAuth.Check(r.Context(), token, a.MCPResource)
 	if errors.Is(err, auth.ErrOAuthGrant) {
-		a.oauthChallenge(w)
+		oauthChallenge(w)
 		return
 	}
 	if err != nil {
@@ -263,7 +262,7 @@ func (a *App) oauthSession(w http.ResponseWriter, r *http.Request) {
 	oauthJSON(w, 200, map[string]any{"iss": a.AdminURL, "sub": strconv.FormatInt(a.OwnerGitHubID, 10), "aud": session.Resource, "scope": session.Scope, "expires_at": session.ExpiresAt})
 }
 
-func (a *App) oauthChallenge(w http.ResponseWriter) {
-	w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+a.AdminURL+`/.well-known/oauth-protected-resource", scope="shelf:read"`)
+func oauthChallenge(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 	oauthError(w, 401, "invalid_token")
 }
