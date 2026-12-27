@@ -84,6 +84,8 @@ fn router(config: Settings) -> Result<Router> {
         || Ok(Tools::new()),
         LocalSessionManager::default().into(),
         StreamableHttpServerConfig::default()
+            // rmcp allows only loopback hosts by default; check_address enforces the configured host.
+            .disable_allowed_hosts()
             .with_legacy_session_mode(false)
             .with_json_response(true),
     );

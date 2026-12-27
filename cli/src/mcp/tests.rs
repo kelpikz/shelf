@@ -132,7 +132,7 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let config = Settings::parse(
-        "http://localhost:8081/mcp",
+        "https://mcp.example/mcp",
         "127.0.0.1:8081",
         &issuer,
         "1",
@@ -146,7 +146,7 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
         let revoked=revoked_copy.clone();let issuer=issuer_copy.clone();
         async move {
             if revoked.load(Ordering::SeqCst)||headers.get("authorization").and_then(|h|h.to_str().ok())!=Some("Bearer test-opaque-token") {return StatusCode::UNAUTHORIZED.into_response()}
-            Json(json!({"iss":issuer,"sub":"1","aud":"http://localhost:8081/mcp","scope":"shelf:read","expires_at":crate::now()+60})).into_response()
+            Json(json!({"iss":issuer,"sub":"1","aud":"https://mcp.example/mcp","scope":"shelf:read","expires_at":crate::now()+60})).into_response()
         }
     }));
     let server = tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
@@ -159,7 +159,7 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
         let request = Request::builder()
             .method("POST")
             .uri("/mcp")
-            .header("host", "localhost:8081")
+            .header("host", "mcp.example")
             .header("authorization", "Bearer test-opaque-token")
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
@@ -184,7 +184,7 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
     let request = Request::builder()
         .uri("/mcp")
         .method("POST")
-        .header("host", "localhost:8081")
+        .header("host", "mcp.example")
         .header("authorization", "Bearer test-opaque-token")
         .body(Body::empty())
         .unwrap();
