@@ -16,6 +16,11 @@ pub(super) struct Settings {
 
 impl Settings {
     pub fn load() -> Result<Self> {
+        // Only the current folder. Variables that are already set win.
+        match dotenvy::from_path(".env") {
+            Err(e) if !e.not_found() => return Err(e).context("Cannot read .env."),
+            _ => {}
+        }
         let read = |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.into());
         Self::parse(
             &read("SHELF_MCP_URL", "http://localhost:8081/mcp"),
