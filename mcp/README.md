@@ -27,13 +27,18 @@ This local backup does not replace an off-server backup.
 
 ## Start Shelf in terminal 1
 
-From the repo root:
+Add these lines to `server/.env` one time:
 
-```powershell
+```bash
+MCP_RESOURCE_URL=http://localhost:8081/mcp
+MCP_CLIENT_ID=shelf-mcp
+MCP_REDIRECT_URIS=http://127.0.0.1:6276/oauth/callback
+```
+
+Then, from the repo root:
+
+```bash
 cd server
-$env:MCP_RESOURCE_URL = 'http://localhost:8081/mcp'
-$env:MCP_CLIENT_ID = 'shelf-mcp'
-$env:MCP_REDIRECT_URIS = 'http://127.0.0.1:6276/oauth/callback'
 go run .
 ```
 
@@ -42,20 +47,26 @@ The OAuth routes stay disabled when `MCP_RESOURCE_URL` is unset.
 
 ## Start the MCP in terminal 2
 
-From the repo root:
+Create `cli/.env` one time. Git ignores this file:
 
-```powershell
+```bash
+OWNER_GITHUB_ID=<your numeric GitHub ID>
+```
+
+Then, from the repo root:
+
+```bash
 cd cli
-$env:SHELF_URL = 'http://localhost:8080'
-$env:OWNER_GITHUB_ID = '<your numeric GitHub ID>'
 cargo run -- mcp
 ```
+
+`shelf mcp` reads `.env` from the current folder. The other `shelf` commands do not.
 
 Set the numeric ID to the same account as Shelf's Owner setting.
 This is an account ID, not a GitHub token. The Rust process does not read `server/.env` or need the GitHub client secret.
 It does not use a CLI key for this auth-only status tool.
 
-The defaults are:
+You can put any of these settings in `cli/.env`. The defaults are:
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -76,13 +87,21 @@ The command below supplies Node 26.12.1 through npm's package cache for this run
 
 From the repo root, use a separate test profile and keep credentials in memory:
 
-```powershell
-$env:MCP_INSPECTOR_SECRET_STORE = 'memory'
-$env:MCP_INSPECTOR_PERSIST_TOKENS = 'none'
-$env:MCP_STORAGE_DIR = Join-Path (Get-Location) '.scratch/mcp-inspector'
-$env:MCP_INSPECTOR_OAUTH_STATE_PATH = Join-Path $env:MCP_STORAGE_DIR 'oauth.json'
-$env:MCP_CLIENT_CONFIG_PATH = Join-Path $env:MCP_STORAGE_DIR 'client.json'
-npm exec --yes --cache .scratch/npm-cache --package=node@26.12.1 --package=@modelcontextprotocol/inspector@2.15.0 -- mcp-inspector --cli --server-url http://localhost:8081/mcp --client-id shelf-mcp --callback-url http://127.0.0.1:6276/oauth/callback --method tools/call --tool-name shelf_status
+```bash
+export MCP_INSPECTOR_SECRET_STORE='memory'
+export MCP_INSPECTOR_PERSIST_TOKENS='none'
+export MCP_STORAGE_DIR="$PWD/.scratch/mcp-inspector"
+export MCP_INSPECTOR_OAUTH_STATE_PATH="$MCP_STORAGE_DIR/oauth.json"
+export MCP_CLIENT_CONFIG_PATH="$MCP_STORAGE_DIR/client.json"
+npm exec --yes --cache .scratch/npm-cache \
+  --package=node@26.12.1 \
+  --package=@modelcontextprotocol/inspector@2.15.0 \
+  -- mcp-inspector --cli \
+  --server-url http://localhost:8081/mcp \
+  --client-id shelf-mcp \
+  --callback-url http://127.0.0.1:6276/oauth/callback \
+  --method tools/call \
+  --tool-name shelf_status
 ```
 
 Inspector opens the login page. Sign in with GitHub if asked, then select **Approve** on Shelf's consent page.
@@ -92,7 +111,7 @@ The result must include `authenticated: true`, your numeric Owner ID, and the ac
 To check tool discovery, repeat the command with `--method tools/list` and omit `--tool-name shelf_status`.
 Memory-only credentials are not retained between CLI runs, so each run may ask for login again.
 Inspector may create non-secret profile metadata under `.scratch/mcp-inspector`.
-After the test, open `http://localhost:8080/oauth/connections` in the Admin page and revoke the test connection.
+After the test, open the Admin page at `http://localhost:8080`. Under **MCP connections**, select **Cancel** for the test connection.
 The old grant stops working after revocation. A new Inspector run may ask you to authorize a new connection.
 
 These commands test a standard client login and a tool call. They do not by themselves test refresh rotation.
@@ -127,12 +146,12 @@ The local test does not establish that a scheduled ChatGPT task can write withou
 ChatGPT cannot reach a loopback endpoint on your computer. A remote test needs HTTPS hosting or an MCP tunnel.
 
 GitHub login sessions, CLI keys, and MCP grants are separate. Logging out of the Admin page does not revoke MCP grants.
-Use **Manage MCP connections** on the Admin page to revoke them.
+To revoke one, select **Cancel** under **MCP connections** on the Admin page.
 The `logout-all` recovery tool also revokes all of them.
 
 ## Run the checks
 
-```powershell
+```bash
 cd server
 go vet ./...
 go test ./...
