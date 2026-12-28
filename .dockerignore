@@ -1,6 +1,7 @@
-# Only the server source and module files enter the build context.
+# Only the source and module files enter the build context.
 **
 !Dockerfile
+!Dockerfile.mcp
 !.dockerignore
 !server/
 !server/**/
@@ -11,5 +12,14 @@
 !server/internal/admin/static/*
 !server/internal/serving/templates/*.html
 !server/internal/serving/static/*
+# For Dockerfile.mcp. Cargo needs all the packages of the workspace.
+!cli/
+!cli/Cargo.toml
+!cli/Cargo.lock
+!cli/*/
+!cli/*/Cargo.toml
+!cli/*/src/
+!cli/*/src/**/*.rs
+cli/target/
 # Do not include uploaded Go files from local server data.
 server/data/

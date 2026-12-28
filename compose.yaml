@@ -22,6 +22,10 @@ services:
       UPLOAD_MAX_BYTES: ${UPLOAD_MAX_BYTES:-10485760}
       UPLOAD_MAX_UNPACKED_BYTES: ${UPLOAD_MAX_UNPACKED_BYTES:-52428800}
       UPLOAD_TIMEOUT_SECONDS: ${UPLOAD_TIMEOUT_SECONDS:-120}
+      # Empty MCP_RESOURCE_URL: no MCP logins.
+      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-}
+      MCP_CLIENT_ID: ${MCP_CLIENT_ID:-shelf-mcp}
+      MCP_REDIRECT_URIS: ${MCP_REDIRECT_URIS:-}
     volumes:
       - data:/data
     read_only: true
@@ -35,5 +39,38 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # Optional: docker compose --profile mcp up -d
+  mcp:
+    profiles: [mcp]
+    image: shelf-mcp:local
+    build:
+      context: .
+      dockerfile: Dockerfile.mcp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      SHELF_MCP_URL: ${MCP_RESOURCE_URL:-}
+      SHELF_URL: ${ADMIN_URL}
+      OWNER_GITHUB_ID: ${OWNER_GITHUB_ID}
+      SHELF_MCP_ALLOWED_ORIGINS: ${SHELF_MCP_ALLOWED_ORIGINS:-}
+      SHELF_MCP_MAX_BODY_BYTES: ${SHELF_MCP_MAX_BODY_BYTES:-16777216}
+    volumes:
+      - mcp-data:/data # only the MCP's key
+    tmpfs:
+      - /tmp:size=64m,mode=1777 # the files of an upload, during the checks
+    mem_limit: 256m
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   data:
+  mcp-data:

@@ -68,13 +68,17 @@ fn router(config: Settings, shelf: Shelf) -> Result<Router> {
     let protected = Router::new()
         .route_service("/mcp", service)
         .layer(middleware::from_fn_with_state(state.clone(), require_owner));
-    Ok(Router::new()
+    let app = Router::new()
         .route("/.well-known/oauth-protected-resource/mcp", get(metadata))
         .route("/.well-known/oauth-protected-resource", get(metadata))
         .merge(protected)
         .with_state(state.clone())
         .layer(tower_http::limit::RequestBodyLimitLayer::new(max_body))
-        .layer(middleware::from_fn_with_state(state, check_address)))
+        .layer(middleware::from_fn_with_state(state, check_address));
+    // Outside check_address: a health check on the Docker host has a different Host.
+    Ok(Router::new()
+        .route("/healthz", get(|| async { "ok\n" }))
+        .fallback_service(app))
 }
 
 async fn metadata(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -247,6 +251,22 @@ fn main() -> ExitCode {
     }
 }
 
+/// Ctrl+C, or SIGTERM from `docker stop`. An open upload can finish first.
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 fn run() -> Result<()> {
     let config = Settings::load()?;
     let bind = config.bind;
@@ -257,9 +277,7 @@ fn run() -> Result<()> {
         let listener = tokio::net::TcpListener::bind(bind).await?;
         eprintln!("Shelf MCP listening on {bind}.");
         axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = tokio::signal::ctrl_c().await;
-            })
+            .with_graceful_shutdown(stopped())
             .await?;
         Ok(())
     })
