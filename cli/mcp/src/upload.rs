@@ -149,7 +149,14 @@ pub(super) fn upload(shelf: &Shelf, args: UploadArgs) -> Result<Value> {
         Kind::File => SiteKind::File,
         Kind::Folder => SiteKind::Folder,
     };
-    let mut site = client.upload(&key, &args.path, kind, archive, limits.timeout_secs)?;
+    let mut site = client.upload(
+        &key,
+        &args.path,
+        kind,
+        archive,
+        limits.timeout_secs,
+        args.replace,
+    )?;
     if args.name.is_some() || args.description.is_some() {
         let info = SiteChange::info(args.name, args.description);
         site = client

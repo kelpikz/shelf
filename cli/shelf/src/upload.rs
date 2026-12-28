@@ -49,7 +49,8 @@ pub fn run(
         size(archive.len() as u64)
     ));
     drop(up);
-    if let Some(site) = client.check_path(&key, path)? {
+    let old = client.check_path(&key, path)?;
+    if let Some(site) = &old {
         ui::detail(format_args!(
             "Site {} is {}. Archived: {}.",
             site.path.escape_debug(),
@@ -70,7 +71,14 @@ pub fn run(
         }
     }
     ui::dim("Sending the archive and waiting for the server...");
-    let site = client.upload(&key, path, kind, archive, limits.timeout_secs)?;
+    let site = client.upload(
+        &key,
+        path,
+        kind,
+        archive,
+        limits.timeout_secs,
+        yes || old.is_some(),
+    )?;
     ui::ok(format_args!("Uploaded {}", site.url.escape_debug()));
     ui::detail(format_args!(
         "Visibility: {}. Archived: {}.",

@@ -16,6 +16,7 @@ var (
 	ErrBadUpload      = errors.New("bad upload")
 	ErrUploadTooLarge = fmt.Errorf("%w: the upload is too large", ErrBadUpload)
 	ErrUploadBusy     = errors.New("another upload is in progress")
+	ErrSiteExists     = errors.New("a Site is already at this path")
 	ErrStorageFull    = errors.New("not enough storage for an upload")
 )
 

@@ -353,12 +353,16 @@ impl Client {
         kind: SiteKind,
         archive: Vec<u8>,
         timeout_secs: u64,
+        replace: bool,
     ) -> Result<Site> {
         let mut url = self.site_url(path)?;
         url.query_pairs_mut().append_pair("kind", kind.as_str());
-        let resp = self
-            .http
-            .put(url)
+        let mut req = self.http.put(url);
+        if !replace {
+            // The server refuses if a Site appeared after check_path.
+            req = req.header("If-None-Match", "*");
+        }
+        let resp = req
             .bearer_auth(key)
             .header("Content-Type", "application/gzip")
             .timeout(Duration::from_secs(timeout_secs.saturating_add(60)))
