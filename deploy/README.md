@@ -156,6 +156,7 @@ This part is optional. The MCP is a second container. It lets an AI app upload a
            proxy_pass http://127.0.0.1:8081;
            proxy_set_header Host $host;   # the MCP refuses all other hosts
            proxy_read_timeout 200s;       # above UPLOAD_TIMEOUT_SECONDS plus 60 seconds
+           proxy_send_timeout 200s;       # a large request waits for the one before it
            proxy_next_upstream off;       # do not repeat an upload
        }
    }
