@@ -23,3 +23,6 @@
 cli/target/
 # Do not include uploaded Go files from local server data.
 server/data/
+# Secrets never enter, also when a rule above allows their folder.
+**/.env
+**/.shelf-mcp-key.json

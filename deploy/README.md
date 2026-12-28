@@ -136,13 +136,15 @@ This part is optional. The MCP is a second container. It lets an AI app upload a
    Build on your computer, then copy and load the image as in [Build the image](#build-the-image):
 
    ```sh
-   docker compose --profile mcp build --pull mcp
+   docker build --pull -f Dockerfile.mcp -t shelf-mcp:local .
    docker image save -o /tmp/shelf-mcp-image.tar shelf-mcp:local
    ```
 
-4. Add the host to nginx:
+4. Add the host to nginx. Put the `limit_req_zone` line in the `http` block:
 
    ```nginx
+   limit_req_zone $binary_remote_addr zone=shelf_mcp:1m rate=2r/s;
+
    server {
        listen 443 ssl;
        server_name files-mcp.ajitha.fyi;
@@ -150,6 +152,7 @@ This part is optional. The MCP is a second container. It lets an AI app upload a
 
        client_max_body_size 17m;       # above SHELF_MCP_MAX_BODY_BYTES (16 MiB)
        location / {
+           limit_req zone=shelf_mcp burst=20 nodelay;
            proxy_pass http://127.0.0.1:8081;
            proxy_set_header Host $host;   # the MCP refuses all other hosts
            proxy_read_timeout 200s;       # above UPLOAD_TIMEOUT_SECONDS plus 60 seconds
@@ -162,17 +165,18 @@ This part is optional. The MCP is a second container. It lets an AI app upload a
    Put the first line in the `http` block, and the `location` in the `server` block of `files-admin.ajitha.fyi`:
 
    ```nginx
-   limit_req_zone $binary_remote_addr zone=shelf_oauth:1m rate=5r/s;
+   limit_req_zone $binary_remote_addr zone=shelf_oauth:1m rate=10r/s;
 
    location /oauth/ {
-       limit_req zone=shelf_oauth burst=20 nodelay;
+       limit_req zone=shelf_oauth burst=40 nodelay;
        proxy_pass http://127.0.0.1:8080;
        proxy_set_header Host $host;
        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
    }
    ```
 
-   The MCP asks Shelf to check each request at `/oauth/session`, so a much lower rate stops the MCP too.
+   The MCP asks Shelf to check each request at `/oauth/session`. All these checks come from one address, the droplet.
+   Keep this rate higher than the rate on the MCP host. If not, one stranger who sends bad tokens to the MCP can block your AI apps.
 
 ### Start and check it
 
