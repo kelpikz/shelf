@@ -216,7 +216,27 @@ async fn check_address(
     response
 }
 
+const HELP: &str = "\
+Serve the authenticated MCP endpoint (settings come from env variables)
+
+Usage: shelf-mcp
+
+Options:
+  -h, --help  Print help";
+
 fn main() -> ExitCode {
+    // All the settings are env variables, so an argument never starts the server.
+    if let Some(arg) = std::env::args_os().nth(1) {
+        if arg == "--help" || arg == "-h" {
+            println!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        eprintln!(
+            "error: unexpected argument '{}' found\n\nFor more information, try '--help'.",
+            arg.to_string_lossy()
+        );
+        return ExitCode::from(2);
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
