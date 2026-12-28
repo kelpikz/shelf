@@ -254,7 +254,7 @@ impl Tools {
         if args.name.is_none() && args.description.is_none() {
             return Ok(refused("Set the name, the description, or both."));
         }
-        if let Err(e) = check_name(args.name.as_deref()) {
+        if let Err(e) = check_info(args.name.as_deref(), args.description.as_deref()) {
             return Ok(refused(&e.to_string()));
         }
         let change = SiteChange::info(args.name, args.description);
@@ -425,9 +425,16 @@ impl Tools {
 
 const NO_SITE: &str = "No Site at this path.";
 
-pub(super) fn check_name(name: Option<&str>) -> Result<()> {
+/// The same rules as Change in the server's change.go.
+pub(super) fn check_info(name: Option<&str>, description: Option<&str>) -> Result<()> {
     if name.is_some_and(|n| n.trim().is_empty()) {
         bail!("A Site needs a name. The name cannot be empty.");
+    }
+    for (field, value, max) in [("name", name, 80), ("description", description, 280)] {
+        let value = value.unwrap_or_default().trim();
+        if value.chars().count() > max || value.contains(char::is_control) {
+            bail!("The {field} has at most {max} characters, on one line.");
+        }
     }
     Ok(())
 }

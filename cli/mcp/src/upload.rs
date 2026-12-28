@@ -18,7 +18,7 @@ use tempfile::TempDir;
 use tokio::sync::Mutex;
 
 use crate::key::Shelf;
-use crate::tools::check_name;
+use crate::tools::check_info;
 
 /// Held during a check or an upload: they share the small temp disk, and two
 /// uploads must not both find a new path free.
@@ -118,7 +118,7 @@ pub(super) fn check(shelf: &Shelf, args: CheckArgs) -> Result<Value> {
 }
 
 pub(super) fn upload(shelf: &Shelf, args: UploadArgs) -> Result<Value> {
-    check_name(args.name.as_deref())?; // before the upload, not after
+    check_info(args.name.as_deref(), args.description.as_deref())?; // before the upload, not after
     let (client, key) = shelf.connect()?;
     let limits = client.limits(&key)?;
     let mut up = run_checks(args.kind, args.files, &limits, args.allow_secrets)?;
