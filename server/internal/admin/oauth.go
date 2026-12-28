@@ -16,6 +16,26 @@ import (
 
 const oauthNextCookie = "__Host-shelf_oauth_next"
 
+const (
+	scopeRead  = "shelf:read"
+	scopeWrite = "shelf:write"
+)
+
+// oauthScope gives the scope in one fixed order. Each grant can read; write is optional.
+func oauthScope(raw string) (string, bool) {
+	switch raw {
+	case scopeRead:
+		return scopeRead, true
+	case scopeRead + " " + scopeWrite, scopeWrite + " " + scopeRead:
+		return scopeRead + " " + scopeWrite, true
+	}
+	return "", false
+}
+
+func canWrite(scope string) bool {
+	return slices.Contains(strings.Fields(scope), scopeWrite)
+}
+
 func (a *App) loginContinuation(r *http.Request) string {
 	if c, err := r.Cookie(oauthNextCookie); err == nil {
 		if q, err := url.ParseQuery(c.Value); err == nil && a.validOAuthRequest(q) {
@@ -43,7 +63,7 @@ func (a *App) oauthMetadata(w http.ResponseWriter, r *http.Request) {
 		"token_endpoint": a.AdminURL + "/oauth/token", "revocation_endpoint": a.AdminURL + "/oauth/revoke",
 		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"},
-		"revocation_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{"shelf:read"},
+		"revocation_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{scopeRead, scopeWrite},
 		"authorization_response_iss_parameter_supported": true,
 	})
 }
@@ -71,9 +91,10 @@ func validOAuthSecret(s string, minLen, maxLen int) bool {
 
 func (a *App) validOAuthRequest(q url.Values) bool {
 	challenge, err := base64.RawURLEncoding.DecodeString(q.Get("code_challenge"))
+	_, scopeOK := oauthScope(q.Get("scope"))
 	return uniqueValues(q) && q.Get("response_type") == "code" && q.Get("client_id") == a.MCPClientID &&
 		slices.Contains(a.MCPRedirectURIs, q.Get("redirect_uri")) && q.Get("resource") == a.MCPResource &&
-		q.Get("scope") == "shelf:read" && q.Get("code_challenge_method") == "S256" && err == nil && len(challenge) == 32 && len(q.Get("code_challenge")) == 43 &&
+		scopeOK && q.Get("code_challenge_method") == "S256" && err == nil && len(challenge) == 32 && len(q.Get("code_challenge")) == 43 &&
 		len(q.Get("state")) <= 512
 }
 
@@ -94,7 +115,8 @@ func (a *App) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	id, err := a.OAuth.Start(r.Context(), auth.OAuthRequest{ClientID: q.Get("client_id"), RedirectURI: q.Get("redirect_uri"), Resource: q.Get("resource"), Scope: q.Get("scope"), State: q.Get("state"), Challenge: q.Get("code_challenge")})
+	scope, _ := oauthScope(q.Get("scope"))
+	id, err := a.OAuth.Start(r.Context(), auth.OAuthRequest{ClientID: q.Get("client_id"), RedirectURI: q.Get("redirect_uri"), Resource: q.Get("resource"), Scope: scope, State: q.Get("state"), Challenge: q.Get("code_challenge")})
 	if err != nil {
 		a.serverError(w, err)
 		return
@@ -102,7 +124,7 @@ func (a *App) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 	// Keep the same-origin policy from securityHeaders. A no-referrer
 	// consent page makes browser form POSTs send Origin: null.
 	allowOAuthCallback(w, q.Get("redirect_uri"))
-	a.render(w, 200, "oauth.html", map[string]any{"Request": id, "Client": q.Get("client_id"), "Redirect": q.Get("redirect_uri"), "CSRF": sess.CSRF})
+	a.render(w, 200, "oauth.html", map[string]any{"Request": id, "Client": q.Get("client_id"), "Redirect": q.Get("redirect_uri"), "CSRF": sess.CSRF, "CanWrite": canWrite(scope)})
 }
 
 func oauthForm(w http.ResponseWriter, r *http.Request) bool {
