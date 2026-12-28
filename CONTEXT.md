@@ -39,5 +39,5 @@ The website where the Owner sees and manages all Sites.
 _Avoid_: dashboard, console, admin panel
 
 **Upload check**:
-A test that the CLI runs on the files before an upload. A failed check shows a warning, and the Owner decides to continue or stop.
+A test that the CLI or the MCP runs on the files before an upload. A failed check shows a warning, and the Owner decides to continue or stop.
 _Avoid_: lint, validation

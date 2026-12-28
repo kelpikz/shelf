@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +85,7 @@ func newMCP(t *testing.T) *mcpTest {
 			t.Logf("shelf-mcp: %s", logs.String())
 		}
 	})
-	for range 200 {
+	for range 600 { // 30 s: a container starts slowly
 		if c, err := net.Dial("tcp", bind); err == nil {
 			c.Close()
 			return m
@@ -261,6 +262,9 @@ func TestRustMCPLogin(t *testing.T) {
 	saved, err := os.ReadFile(m.keyFile)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if info, err := os.Stat(m.keyFile); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
+		t.Fatalf("key file: %v %v", info, err)
 	}
 	var file struct{ Key string }
 	if err := json.Unmarshal(saved, &file); err != nil || !strings.HasPrefix(file.Key, auth.KeyPrefix) {
