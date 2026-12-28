@@ -86,7 +86,7 @@ jobs:
       - run: cargo machete
 
   cli-server:
-    name: CLI with server
+    name: CLI and MCP with server
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -100,10 +100,11 @@ jobs:
           workspaces: cli
       - run: cargo build --locked
         working-directory: cli
-      - run: go test -race -run TestRustCLI ./internal/server
+      - run: go test -race -run TestRust ./internal/server
         working-directory: server
         env:
           SHELF_CLI_TEST_BIN: ${{ github.workspace }}/cli/target/debug/shelf
+          SHELF_MCP_TEST_BIN: ${{ github.workspace }}/cli/target/debug/shelf-mcp
 
   docker:
     name: Docker image

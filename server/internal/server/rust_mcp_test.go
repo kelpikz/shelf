@@ -1,0 +1,355 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kelpikz/shelf/server/internal/auth"
+	"github.com/kelpikz/shelf/server/internal/config"
+	"github.com/kelpikz/shelf/server/internal/sites"
+	"github.com/kelpikz/shelf/server/internal/store"
+)
+
+const mcpResource = "https://mcp.example.com/mcp"
+
+// mcpTest is a real server and a real shelf-mcp program that uses it.
+type mcpTest struct {
+	*testServer
+	url     string // the admin host
+	mcp     string // the address of shelf-mcp
+	keyFile string
+}
+
+// newMCP needs the built program: set SHELF_MCP_TEST_BIN to its absolute path.
+func newMCP(t *testing.T) *mcpTest {
+	t.Helper()
+	binary := os.Getenv("SHELF_MCP_TEST_BIN")
+	if binary == "" {
+		t.Skip("set SHELF_MCP_TEST_BIN to the built shelf-mcp binary")
+	}
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	m := &mcpTest{
+		testServer: &testServer{sites: sites.New(db, dir), sessions: auth.NewSessions(db), cli: auth.NewCLI(db)},
+		keyFile:    filepath.Join(t.TempDir(), "key.json"),
+	}
+	m.cli.PollEvery = 0
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.h.ServeHTTP(w, r) }))
+	t.Cleanup(fixture.Close)
+	m.url = fixture.URL
+	cfg := config.Config{OwnerEmail: owner, OwnerGitHubID: 1, AdminURL: m.url, FilesURL: filesURL, DataDir: dir,
+		MCPResourceURL: mcpResource, MCPClientID: "shelf-mcp", MCPRedirectURIs: []string{"https://client.example.com/callback"}}
+	m.h = New(cfg, fakeGitHub{}, m.sessions, m.cli, m.sites, auth.NewOAuth(db))
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := l.Addr().String()
+	l.Close()
+	m.mcp = "http://" + bind
+	cmd := exec.Command(binary)
+	cmd.Dir = t.TempDir() // no .env here
+	cmd.Env = append(os.Environ(), "SHELF_URL="+m.url, "SHELF_MCP_URL="+mcpResource, "SHELF_MCP_BIND="+bind,
+		"SHELF_MCP_KEY_FILE="+m.keyFile, "OWNER_GITHUB_ID=1", "SHELF_KEY=",
+		"NO_PROXY=*", "no_proxy=*", "HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY=")
+	var logs bytes.Buffer
+	cmd.Stderr = &logs
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+		if t.Failed() {
+			t.Logf("shelf-mcp: %s", logs.String())
+		}
+	})
+	for range 200 {
+		if c, err := net.Dial("tcp", bind); err == nil {
+			c.Close()
+			return m
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("shelf-mcp did not start")
+	return nil
+}
+
+// connect does the OAuth login of an AI app, with the Owner's approval, and
+// gives the access token.
+func (m *mcpTest) connect(t *testing.T, scope string) string {
+	t.Helper()
+	cookie, csrf := m.login(t)
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	do := func(method, path string, form url.Values, asOwner bool) *http.Response {
+		t.Helper()
+		r, _ := http.NewRequest(method, m.url+path, strings.NewReader(form.Encode()))
+		if method == "POST" {
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		if asOwner {
+			r.Header.Set("Origin", m.url)
+			r.Header.Set("Cookie", cookie.Name+"="+cookie.Value)
+		}
+		resp, err := noRedirect.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	verifier, callback := strings.Repeat("v", 43), "https://client.example.com/callback"
+	sum := sha256.Sum256([]byte(verifier))
+	page := body(do("GET", "/oauth/authorize?"+url.Values{
+		"response_type": {"code"}, "client_id": {"shelf-mcp"}, "redirect_uri": {callback}, "resource": {mcpResource},
+		"scope": {scope}, "code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])},
+	}.Encode(), nil, true))
+	found := regexp.MustCompile(`name="request" value="([^"]+)"`).FindStringSubmatch(page)
+	if found == nil {
+		t.Fatalf("no approval page: %s", page)
+	}
+	resp := do("POST", "/oauth/authorize", url.Values{"csrf": {csrf}, "request": {found[1]}, "decision": {"approve"}}, true)
+	resp.Body.Close()
+	back, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil || back.Query().Get("code") == "" {
+		t.Fatalf("approval: %d %v", resp.StatusCode, back)
+	}
+	tokens := decode[auth.OAuthTokens](t, do("POST", "/oauth/token", url.Values{
+		"grant_type": {"authorization_code"}, "client_id": {"shelf-mcp"}, "redirect_uri": {callback}, "resource": {mcpResource},
+		"code": {back.Query().Get("code")}, "code_verifier": {verifier},
+	}, false))
+	return tokens.AccessToken
+}
+
+type toolResult struct {
+	StructuredContent map[string]any
+	Content           []struct{ Text string }
+	IsError           bool
+}
+
+func (r toolResult) text() string {
+	if len(r.Content) == 0 {
+		return ""
+	}
+	return r.Content[0].Text
+}
+
+func (m *mcpTest) call(t *testing.T, token, tool string, args map[string]any) toolResult {
+	t.Helper()
+	params := map[string]any{"name": tool}
+	if args != nil {
+		params["arguments"] = args
+	}
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
+	r, _ := http.NewRequest("POST", m.mcp+"/mcp", bytes.NewReader(b))
+	r.Host = "mcp.example.com"
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	r.Header.Set("MCP-Protocol-Version", "2025-06-18")
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var reply struct {
+		Result toolResult
+		Error  any
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil || resp.StatusCode != 200 || reply.Error != nil {
+		t.Fatalf("%s: %d %s", tool, resp.StatusCode, raw)
+	}
+	return reply.Result
+}
+
+// ok is a call that must work.
+func (m *mcpTest) ok(t *testing.T, token, tool string, args map[string]any) map[string]any {
+	t.Helper()
+	r := m.call(t, token, tool, args)
+	if r.IsError {
+		t.Fatalf("%s %v: %s", tool, args, r.text())
+	}
+	return r.StructuredContent
+}
+
+// refused is a call that must give a tool error with this text.
+func (m *mcpTest) refused(t *testing.T, token, tool string, args map[string]any, text string) {
+	t.Helper()
+	if r := m.call(t, token, tool, args); !r.IsError || !strings.Contains(r.text(), text) {
+		t.Fatalf("%s %v: want error %q, got %+v", tool, args, text, r)
+	}
+}
+
+// shelfLogin logs shelf-mcp in to the server with the Owner's approval.
+func (m *mcpTest) shelfLogin(t *testing.T, token string) {
+	t.Helper()
+	start := m.ok(t, token, "shelf_login", nil)
+	if start["verification_uri"] != m.url+"/cli/approve" {
+		t.Fatalf("login: %v", start)
+	}
+	if err := m.cli.Approve(context.Background(), start["user_code"].(string), ""); err != nil {
+		t.Fatal(err)
+	}
+	if done := m.ok(t, token, "shelf_login_finish", nil); done["status"] != "logged_in" || done["device_name"] != "Shelf MCP" {
+		t.Fatalf("finish: %v", done)
+	}
+}
+
+func TestRustMCPLogin(t *testing.T) {
+	m := newMCP(t)
+	ctx := context.Background()
+	token := m.connect(t, "shelf:read shelf:write")
+
+	if s := m.ok(t, token, "shelf_status", nil); s["authenticated"] != true || s["logged_in"] != false || s["server"] != m.url {
+		t.Fatalf("status before login: %v", s)
+	}
+	m.refused(t, token, "shelf_list", nil, "shelf_login")
+	m.refused(t, token, "shelf_login_finish", nil, "No login is open")
+
+	start := m.ok(t, token, "shelf_login", nil)
+	if err := m.cli.Deny(ctx, start["user_code"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	m.refused(t, token, "shelf_login_finish", nil, "denied")
+
+	m.shelfLogin(t, token)
+	m.shelfLogin(t, token) // replaces the first key
+	keys, err := m.cli.Keys(ctx)
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("keys after two logins: %v %v", keys, err)
+	}
+	saved, err := os.ReadFile(m.keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct{ Key string }
+	if err := json.Unmarshal(saved, &file); err != nil || !strings.HasPrefix(file.Key, auth.KeyPrefix) {
+		t.Fatalf("key file: %v", err)
+	}
+
+	m.ok(t, token, "shelf_set_device_name", map[string]any{"name": "Droplet"})
+	status := m.call(t, token, "shelf_status", nil)
+	if s := status.StructuredContent; s["logged_in"] != true || s["device_name"] != "Droplet" {
+		t.Fatalf("status: %v", s)
+	}
+	if strings.Contains(status.text(), file.Key) || strings.Contains(status.text(), token) {
+		t.Fatal("status shows a credential")
+	}
+
+	// The Owner cancels the key on the Admin page.
+	if err := m.cli.Revoke(ctx, keys[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.ok(t, token, "shelf_status", nil); s["logged_in"] != false {
+		t.Fatalf("status after cancel: %v", s)
+	}
+	m.refused(t, token, "shelf_list", nil, "Call shelf_login")
+
+	m.shelfLogin(t, token)
+	m.ok(t, token, "shelf_logout", nil)
+	if keys, _ := m.cli.Keys(ctx); len(keys) != 0 {
+		t.Fatalf("keys after logout: %v", keys)
+	}
+	if _, err := os.Stat(m.keyFile); !os.IsNotExist(err) {
+		t.Fatalf("key file after logout: %v", err)
+	}
+}
+
+func TestRustMCPManagesSites(t *testing.T) {
+	m := newMCP(t)
+	ctx := context.Background()
+	token := m.connect(t, "shelf:read shelf:write")
+	m.shelfLogin(t, token)
+	m.publish(t, "draft", map[string]string{"index.html": "draft"})
+	get := func() sites.Site {
+		t.Helper()
+		site, found, err := m.sites.Get(ctx, "draft")
+		if err != nil || !found {
+			t.Fatalf("Site: %v %v", found, err)
+		}
+		return site
+	}
+	path := func(more map[string]any) map[string]any {
+		args := map[string]any{"path": "draft"}
+		for k, v := range more {
+			args[k] = v
+		}
+		return args
+	}
+	count := func(all bool) int {
+		t.Helper()
+		return len(m.ok(t, token, "shelf_list", map[string]any{"all": all})["sites"].([]any))
+	}
+
+	for _, v := range []sites.Visibility{sites.Public, sites.Unlisted, sites.Private} {
+		m.ok(t, token, "shelf_set_visibility", path(map[string]any{"visibility": string(v)}))
+		if got := get().Visibility; got != v {
+			t.Fatalf("Visibility: want %s, got %s", v, got)
+		}
+	}
+
+	m.ok(t, token, "shelf_set_archived", path(map[string]any{"archived": true}))
+	if !get().Archived || count(false) != 0 || count(true) != 1 {
+		t.Fatal("archive")
+	}
+	m.ok(t, token, "shelf_set_archived", path(map[string]any{"archived": false}))
+	if get().Archived || count(false) != 1 {
+		t.Fatal("unarchive")
+	}
+
+	m.ok(t, token, "shelf_set_info", path(map[string]any{"name": "Koi pond", "description": "Fish"}))
+	m.ok(t, token, "shelf_set_info", path(map[string]any{"description": ""}))
+	info := m.ok(t, token, "shelf_info", path(nil))["site"].(map[string]any)
+	if info["name"] != "Koi pond" || info["description"] != "" || info["url"] != filesURL+"/draft/" {
+		t.Fatalf("info: %v", info)
+	}
+	m.refused(t, token, "shelf_set_info", path(map[string]any{"name": " "}), "cannot be empty")
+	m.refused(t, token, "shelf_info", map[string]any{"path": "missing"}, "No Site")
+
+	// A read-only connection sees Sites but changes nothing.
+	reader := m.connect(t, "shelf:read")
+	m.ok(t, reader, "shelf_list", nil)
+	m.ok(t, reader, "shelf_info", path(nil))
+	for tool, args := range map[string]map[string]any{
+		"shelf_set_visibility":  path(map[string]any{"visibility": "public"}),
+		"shelf_set_archived":    path(map[string]any{"archived": true}),
+		"shelf_set_info":        path(map[string]any{"name": "x"}),
+		"shelf_delete":          path(map[string]any{"confirm_path": "draft"}),
+		"shelf_set_device_name": {"name": "x"},
+		"shelf_login":           nil,
+		"shelf_login_finish":    nil,
+		"shelf_logout":          nil,
+	} {
+		m.refused(t, reader, tool, args, "can only read")
+	}
+	if s := get(); s.Visibility != sites.Private || s.Archived || s.Name != "Koi pond" {
+		t.Fatalf("the read-only connection changed the Site: %+v", s)
+	}
+
+	m.refused(t, token, "shelf_delete", path(map[string]any{"confirm_path": "other"}), "Nothing was deleted")
+	get()
+	m.ok(t, token, "shelf_delete", path(map[string]any{"confirm_path": "draft"}))
+	if _, found, _ := m.sites.Get(ctx, "draft"); found {
+		t.Fatal("deleted Site remains")
+	}
+}

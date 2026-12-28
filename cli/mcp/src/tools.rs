@@ -1,0 +1,395 @@
+//! The MCP tools. Each one does the same work as a CLI command.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use axum::http::request::Parts;
+use rmcp::{
+    ErrorData, ServerHandler,
+    handler::server::{router::tool::ToolRouter, tool::Extension, wrapper::Parameters},
+    model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
+    schemars::{self, JsonSchema},
+    tool, tool_handler, tool_router,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use shelf_core::client::{self, SiteChange};
+
+use crate::auth::Identity;
+use crate::key::Shelf;
+
+const INSTRUCTIONS: &str = "\
+Shelf hosts static files for its Owner. A Site is one file or one folder at one path.
+Call shelf_status first. If logged_in is false, call shelf_login and show the Owner the address and the code.
+A new Site is Private. Ask the Owner before you make a Site Public or Unlisted, replace it, or delete it.
+If a result is unknown, check the Site with shelf_info. Do not repeat the change without a check.";
+
+#[derive(Clone)]
+pub(super) struct Tools {
+    tool_router: ToolRouter<Self>,
+    shelf: Arc<Shelf>,
+}
+
+#[derive(PartialEq)]
+enum Access {
+    Read,
+    Write,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListArgs {
+    /// Include Archived Sites.
+    #[serde(default)]
+    all: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PathArgs {
+    /// The Site path, for example "notes".
+    path: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Visibility {
+    /// On the Index page. Everyone can open it.
+    Public,
+    /// Everyone with the link can open it. Not on the Index page.
+    Unlisted,
+    /// Only the Owner can open it.
+    Private,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct VisibilityArgs {
+    /// The Site path, for example "notes".
+    path: String,
+    visibility: Visibility,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ArchivedArgs {
+    /// The Site path, for example "notes".
+    path: String,
+    /// true takes the Site offline for Visitors. false puts it back online.
+    archived: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InfoArgs {
+    /// The Site path, for example "notes".
+    path: String,
+    /// A short name, for example "Koi pond". It cannot be empty.
+    name: Option<String>,
+    /// One line about the Site. An empty value clears it.
+    description: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DeleteArgs {
+    /// The Site path, for example "notes".
+    path: String,
+    /// The same path again, to confirm. Ask the Owner first.
+    confirm_path: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DeviceArgs {
+    /// The new name, for example "Shelf MCP on the droplet".
+    name: String,
+}
+
+#[tool_router]
+impl Tools {
+    pub fn new(shelf: Arc<Shelf>) -> Self {
+        Self {
+            tool_router: Self::tool_router(),
+            shelf,
+        }
+    }
+
+    #[tool(
+        description = "Show the MCP connection, the Shelf server, and if the MCP is logged in to it. Never returns credentials.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn shelf_status(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let id = identity(&parts)?.clone();
+        self.run(&parts, Access::Read, move |shelf| {
+            let mut status = shelf.status()?;
+            status["authenticated"] = json!(true);
+            status["owner_github_id"] = json!(id.sub);
+            status["access_expires_at"] = json!(id.expires_at);
+            status["scope"] = json!(id.scope);
+            Ok(status)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Start a login of the MCP to Shelf. Returns an address and a code for the Owner to approve in a browser.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn shelf_login(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(&parts, Access::Write, Shelf::login).await
+    }
+
+    #[tool(
+        description = "Finish the login after the Owner approves it. Waits up to 20 seconds for the approval.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn shelf_login_finish(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(&parts, Access::Write, Shelf::login_finish).await
+    }
+
+    #[tool(
+        description = "Cancel the Shelf key of the MCP and delete it. The Site tools stop until a new shelf_login.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn shelf_logout(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(&parts, Access::Write, Shelf::logout).await
+    }
+
+    #[tool(
+        description = "Change the device name of the MCP's key on the Admin page.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn shelf_set_device_name(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<DeviceArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(&parts, Access::Write, move |shelf| {
+            let (client, key) = shelf.connect()?;
+            let info = client.set_device_name(&key, &args.name)?;
+            Ok(json!({"device_name": info.device_name, "key_expires_at": info.expires_at}))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "List the Public, Unlisted, and Private Sites.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn shelf_list(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ListArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(&parts, Access::Read, move |shelf| {
+            let (client, key) = shelf.connect()?;
+            Ok(json!({"sites": client.list_sites(&key, args.all)?}))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Show one Site: its name, description, Visibility, and URL.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn shelf_info(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<PathArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(&parts, Access::Read, move |shelf| {
+            let (client, key) = shelf.connect()?;
+            let site = client.check_path(&key, &args.path)?.context(NO_SITE)?;
+            Ok(json!({"site": site}))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Change the name, the description, or both, of a Site.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn shelf_set_info(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<InfoArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if args.name.is_none() && args.description.is_none() {
+            return Ok(refused("Set the name, the description, or both."));
+        }
+        if args.name.as_ref().is_some_and(|n| n.trim().is_empty()) {
+            return Ok(refused(NO_NAME));
+        }
+        let change = SiteChange::info(args.name, args.description);
+        self.change(&parts, args.path, change).await
+    }
+
+    #[tool(
+        description = "Make a Site Public, Unlisted, or Private. Public and Unlisted let other people open it.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn shelf_set_visibility(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<VisibilityArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let value = match args.visibility {
+            Visibility::Public => client::Visibility::Public,
+            Visibility::Unlisted => client::Visibility::Unlisted,
+            Visibility::Private => client::Visibility::Private,
+        };
+        self.change(&parts, args.path, SiteChange::visibility(value))
+            .await
+    }
+
+    #[tool(
+        description = "Archive a Site (take it offline for Visitors), or put an Archived Site back online. The files stay.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn shelf_set_archived(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ArchivedArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.change(&parts, args.path, SiteChange::archived(args.archived))
+            .await
+    }
+
+    #[tool(
+        description = "Delete a Site and its files for ever. Ask the Owner first.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn shelf_delete(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<DeleteArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(&parts, Access::Write, move |shelf| {
+            let (client, key) = shelf.connect()?;
+            let site = client.check_path(&key, &args.path)?.context(NO_SITE)?;
+            if args.confirm_path != args.path {
+                bail!("confirm_path is not the same as path. Nothing was deleted.");
+            }
+            client.delete_site(&key, &args.path)?;
+            Ok(json!({"deleted": site}))
+        })
+        .await
+    }
+
+    async fn change(
+        &self,
+        parts: &Parts,
+        path: String,
+        change: SiteChange,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(parts, Access::Write, move |shelf| {
+            let (client, key) = shelf.connect()?;
+            Ok(json!({"site": client.change_site(&key, &path, change)?}))
+        })
+        .await
+    }
+
+    /// Checks the scope, then runs work on a blocking thread: the API client
+    /// blocks. A started change finishes, also if the AI app disconnects.
+    async fn run(
+        &self,
+        parts: &Parts,
+        access: Access,
+        work: impl FnOnce(&Shelf) -> Result<Value> + Send + 'static,
+    ) -> Result<CallToolResult, ErrorData> {
+        if access == Access::Write && !identity(parts)?.can_write() {
+            return Ok(refused(
+                "This connection can only read. To change Sites, the Owner must connect again and approve the shelf:write scope.",
+            ));
+        }
+        let shelf = self.shelf.clone();
+        let result = tokio::task::spawn_blocking(move || work(&shelf))
+            .await
+            .map_err(|_| ErrorData::internal_error("The tool stopped.", None))?;
+        Ok(match result {
+            Ok(value) => CallToolResult::structured(value),
+            // The API text for this error names a CLI command.
+            Err(e) if client::is_unauthorized(&e) => refused(
+                "Shelf refused the key of the MCP. It was cancelled, or it ended. Call shelf_login.",
+            ),
+            Err(e) => refused(
+                &e.chain()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+        })
+    }
+}
+
+const NO_SITE: &str = "No Site at this path.";
+const NO_NAME: &str = "A Site needs a name. The name cannot be empty.";
+
+/// An error that the AI app can read and act on.
+fn refused(text: &str) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(text)])
+}
+
+fn identity(parts: &Parts) -> Result<&Identity, ErrorData> {
+    parts
+        .extensions
+        .get()
+        .ok_or_else(|| ErrorData::internal_error("Authentication context is missing.", None))
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Tools {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions(INSTRUCTIONS)
+    }
+}

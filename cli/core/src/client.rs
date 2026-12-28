@@ -65,7 +65,7 @@ pub struct ApiError {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SiteKind {
     File,
@@ -147,7 +147,7 @@ impl Visibility {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Site {
     pub path: String,
     pub kind: SiteKind,
