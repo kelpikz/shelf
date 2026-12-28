@@ -104,7 +104,13 @@ impl Shelf {
         let mut pending = self.pending();
         // An open login keeps its code, so that a repeated call does not break it.
         if let Some(start) = pending.as_ref() {
-            match client.poll(&start.device_code)? {
+            let mut poll = client.poll(&start.device_code)?;
+            if matches!(poll, Poll::SlowDown) {
+                // Polled a moment ago: this answer hides a denial or an approval.
+                sleep(Duration::from_secs(start.interval + 1));
+                poll = client.poll(&start.device_code)?;
+            }
+            match poll {
                 Poll::Approved(key) => {
                     *pending = None;
                     return self.store(&client, &key);
