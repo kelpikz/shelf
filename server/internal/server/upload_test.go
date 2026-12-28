@@ -30,6 +30,32 @@ func (ts *testServer) upload(path, key, kind string, archive io.Reader) *http.Re
 	return w.Result()
 }
 
+// An upload with If-None-Match: * never replaces a Site, also not one that
+// appears after the client looked.
+func TestNewOnlyUploadNeverReplaces(t *testing.T) {
+	ts := newServer(t)
+	key := ts.apiKey(t, "laptop")
+	put := func(text string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("PUT", adminURL+"/api/v1/sites/notes?kind=folder", tarGz(t, map[string]string{"index.html": text}))
+		r.Header.Set("Content-Type", "application/gzip")
+		r.Header.Set("Authorization", "Bearer "+key)
+		r.Header.Set("If-None-Match", "*")
+		w := httptest.NewRecorder()
+		ts.h.ServeHTTP(w, r)
+		return w
+	}
+	if w := put("first"); w.Code != 200 {
+		t.Fatalf("new path: %d %s", w.Code, w.Body)
+	}
+	ts.sites.SetVisibility(context.Background(), "notes", sites.Public)
+	if w := put("second"); w.Code != 412 || !strings.Contains(w.Body.String(), "site_exists") {
+		t.Fatalf("used path: %d %s", w.Code, w.Body)
+	}
+	if got := body(ts.get(filesURL + "/notes/")); got != "first" {
+		t.Fatalf("Site after the refused upload: %q", got)
+	}
+}
+
 type heldBody struct {
 	started, release chan struct{}
 	archive          io.Reader

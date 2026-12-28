@@ -387,6 +387,8 @@ fn creates_a_site_with_the_checked_archive() {
             .headers
             .contains("content-type: application/gzip\r\n")
     );
+    // The server must refuse this upload if a Site appeared after the check.
+    assert!(requests[1].headers.contains("if-none-match: *\r\n"));
     assert!(
         requests[1]
             .headers
@@ -535,6 +537,7 @@ fn yes_and_allow_secrets_upload_a_folder_with_warnings() {
         requests[2].line,
         "PUT /api/v1/sites/demo?kind=folder HTTP/1.1\r\n"
     );
+    assert!(!requests[2].headers.contains("if-none-match")); // --yes accepts a replacement
 }
 
 #[test]

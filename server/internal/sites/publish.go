@@ -12,6 +12,16 @@ import (
 // Publish unpacks a .tar.gz into a new folder and makes it the Site at path.
 // A replace keeps the Visibility and the archive state of the Site.
 func (s *Sites) Publish(ctx context.Context, path string, kind Kind, tarGz io.Reader) (Site, error) {
+	return s.publish(ctx, path, kind, tarGz, false)
+}
+
+// PublishNew is Publish for a free path. It returns ErrSiteExists, and changes
+// nothing, if a Site is there.
+func (s *Sites) PublishNew(ctx context.Context, path string, kind Kind, tarGz io.Reader) (Site, error) {
+	return s.publish(ctx, path, kind, tarGz, true)
+}
+
+func (s *Sites) publish(ctx context.Context, path string, kind Kind, tarGz io.Reader, onlyNew bool) (Site, error) {
 	if err := s.validateUpload(ctx, path, kind); err != nil {
 		return Site{}, err
 	}
@@ -28,7 +38,7 @@ func (s *Sites) Publish(ctx context.Context, path string, kind Kind, tarGz io.Re
 		return Site{}, err
 	}
 	defer staged.discard()
-	return s.installSite(ctx, staged)
+	return s.installSite(ctx, staged, onlyNew)
 }
 
 // validateUpload checks the path and kind before taking the upload slot.
@@ -94,12 +104,15 @@ func (u *stagedUpload) discard() {
 
 // installSite switches the record before removing the old files. The lock
 // covers installation and deletion, while unpacking stays outside the lock.
-func (s *Sites) installSite(ctx context.Context, upload *stagedUpload) (Site, error) {
+func (s *Sites) installSite(ctx context.Context, upload *stagedUpload, onlyNew bool) (Site, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old, found, err := s.Get(ctx, upload.path)
 	if err != nil {
 		return Site{}, err
+	}
+	if found && onlyNew {
+		return Site{}, ErrSiteExists
 	}
 	now := s.Now().Unix()
 	_, err = s.db.ExecContext(ctx,

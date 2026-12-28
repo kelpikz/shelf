@@ -57,7 +57,11 @@ func (a *API) uploadSite(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cancel()
 
-	site, err := a.Sites.Publish(r.Context(), r.PathValue("path"), kind, r.Body)
+	publish := a.Sites.Publish
+	if r.Header.Get("If-None-Match") == "*" { // the client did not agree to replace a Site
+		publish = a.Sites.PublishNew
+	}
+	site, err := publish(r.Context(), r.PathValue("path"), kind, r.Body)
 	if err != nil {
 		if r.Context().Err() != nil {
 			err = r.Context().Err()
@@ -79,6 +83,8 @@ func siteError(w http.ResponseWriter, err error) {
 	case errors.Is(err, sites.ErrUploadBusy):
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusServiceUnavailable, "upload_busy", "Another upload is in progress. Try again later.")
+	case errors.Is(err, sites.ErrSiteExists):
+		writeError(w, http.StatusPreconditionFailed, "site_exists", "A different upload made a Site at this path a moment ago. Nothing was uploaded.")
 	case errors.Is(err, sites.ErrStorageFull):
 		writeError(w, http.StatusInsufficientStorage, "storage_full", "Not enough storage for this upload.")
 	case errors.Is(err, sites.ErrUploadTooLarge), errors.As(err, &bodyLimit):
