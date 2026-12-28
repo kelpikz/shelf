@@ -39,7 +39,7 @@ docker compose build --pull shelf
 ```
 
 The build includes the server, the `logout-all` recovery tool, and the `shelf-db` database tool.
-The Rust CLI stays on your computer.
+The Rust CLI stays on your computer. The MCP has its own image. See [The MCP for AI apps](#the-mcp-for-ai-apps).
 Build on a machine with the same CPU architecture as the droplet.
 If the 1 GB droplet cannot build the image, build it on another Linux Docker host:
 
@@ -110,6 +110,115 @@ The container runs as UID and GID `65532`. Its root filesystem is read-only.
 Only `/data` is writable. A fresh named volume gets the required ownership from the image.
 If you use an existing volume, check its ownership before you start the container.
 
+## The MCP for AI apps
+
+This part is optional. The MCP is a second container. It lets an AI app upload and manage Sites. See [mcp/README.md](../mcp/README.md) for the tools.
+
+### Set it up
+
+1. Make a DNS record for a third host, for example `files-mcp.ajitha.fyi`, and get its HTTPS certificate.
+2. Add these lines to `.env`:
+
+   ```sh
+   MCP_RESOURCE_URL=https://files-mcp.ajitha.fyi/mcp
+   MCP_REDIRECT_URIS=https://claude.ai/api/mcp/auth_callback,http://localhost:8123/callback
+   ```
+
+   `MCP_REDIRECT_URIS` has the exact callback address of each AI app. Shelf refuses all others:
+
+   | App | Callback address |
+   |---|---|
+   | Claude (web, desktop, and mobile) | `https://claude.ai/api/mcp/auth_callback` |
+   | Claude Code | `http://localhost:8123/callback`, with the port that you choose |
+   | ChatGPT | The address on the settings page of the connector |
+
+3. Build the image. A 1 GB droplet does not have sufficient memory to build Rust code.
+   Build on your computer, then copy and load the image as in [Build the image](#build-the-image):
+
+   ```sh
+   docker build --pull -f Dockerfile.mcp -t shelf-mcp:local .
+   docker image save -o /tmp/shelf-mcp-image.tar shelf-mcp:local
+   ```
+
+4. Add the host to nginx. Put the `limit_req_zone` line in the `http` block:
+
+   ```nginx
+   limit_req_zone $binary_remote_addr zone=shelf_mcp:1m rate=2r/s;
+
+   server {
+       listen 443 ssl;
+       server_name files-mcp.ajitha.fyi;
+       # ssl_certificate and ssl_certificate_key: the same as for your other hosts
+
+       client_max_body_size 17m;       # above SHELF_MCP_MAX_BODY_BYTES (16 MiB)
+       location / {
+           limit_req zone=shelf_mcp burst=20 nodelay;
+           proxy_pass http://127.0.0.1:8081;
+           proxy_set_header Host $host;   # the MCP refuses all other hosts
+           proxy_read_timeout 200s;       # above UPLOAD_TIMEOUT_SECONDS plus 60 seconds
+           proxy_send_timeout 200s;       # a large request waits for the one before it
+           proxy_next_upstream off;       # do not repeat an upload
+       }
+   }
+   ```
+
+5. The login addresses are open to the internet. Limit their request rate on the **admin** host.
+   Put the first line in the `http` block, and the two `location` blocks in the `server` block of `files-admin.ajitha.fyi`:
+
+   ```nginx
+   limit_req_zone $binary_remote_addr zone=shelf_oauth:1m rate=5r/s;
+
+   location /oauth/ {
+       limit_req zone=shelf_oauth burst=20 nodelay;
+       proxy_pass http://127.0.0.1:8080;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+   }
+
+   # The MCP checks each request here. No limit_req.
+   location = /oauth/session {
+       proxy_pass http://127.0.0.1:8080;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+   }
+   ```
+
+   All the checks at `/oauth/session` come from one address, the droplet. With a limit there, strangers who send bad tokens to the MCP can block your AI apps.
+
+### Start and check it
+
+Start the two containers. shelf must start again to read the new settings:
+
+```sh
+docker compose --profile mcp up -d --no-build
+docker compose --profile mcp logs --tail=50 mcp
+curl --fail http://127.0.0.1:8081/healthz
+curl --fail https://files-mcp.ajitha.fyi/.well-known/oauth-protected-resource/mcp
+```
+
+The MCP sends its requests to `ADMIN_URL`, so the droplet must be able to open its own public address:
+
+```sh
+curl --fail https://files-admin.ajitha.fyi/healthz
+```
+
+### Connect an AI app
+
+- **Claude:** add a custom connector with the URL `https://files-mcp.ajitha.fyi/mcp`. In the advanced settings, set the OAuth client ID to `shelf-mcp`. Leave the secret empty.
+- **Claude Code:**
+
+  ```sh
+  claude mcp add --transport http --client-id shelf-mcp --callback-port 8123 shelf https://files-mcp.ajitha.fyi/mcp
+  ```
+
+  Then use `/mcp` to log in.
+
+Approve the connection on Shelf's page. Then ask the app: "Log in to Shelf". Open the address that it shows, and type the code.
+
+The key of the MCP is in the `shelf_mcp-data` volume. A redeploy keeps it. You do not need a backup of it.
+To stop only the MCP, run `docker compose --profile mcp stop mcp`. To cancel access, use the Admin page:
+cancel the app under **MCP connections**, or the "Shelf MCP" key.
+
 ## Stop or update shelf
 
 The volume exists outside the container. A replacement container mounts the same `shelf_data` volume at `/data`.
@@ -124,7 +233,7 @@ Docker Desktop stores local volumes in its Linux virtual machine. These volumes 
 To stop the server and keep its data:
 
 ```sh
-docker compose down
+docker compose --profile mcp down
 ```
 
 Do not add `--volumes` or `-v`. Those flags delete the database and all Site files.

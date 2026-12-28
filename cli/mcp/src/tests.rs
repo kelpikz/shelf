@@ -204,3 +204,24 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn health_check_works_with_any_host() {
+    let request = Request::builder()
+        .uri("/healthz")
+        .header("host", "127.0.0.1:8081")
+        .body(Body::empty())
+        .unwrap();
+    let config = Settings::parse(
+        "https://mcp.example/mcp",
+        "0.0.0.0:8081",
+        "https://shelf.example",
+        "1",
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        app(config).oneshot(request).await.unwrap().status(),
+        StatusCode::OK
+    );
+}

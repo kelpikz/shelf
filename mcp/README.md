@@ -1,8 +1,47 @@
-# Test MCP login locally
+# The Shelf MCP
 
-The auth base lets an MCP client sign in through Shelf's existing GitHub login.
-It exposes one read-only tool, `shelf_status`. The tool confirms the Owner's MCP connection and access-token expiry.
-Upload and other Site tools are not implemented in this base.
+`shelf-mcp` lets an AI app do the work of the `shelf` CLI. MCP is the protocol that AI apps use to call tools.
+To host it, see [deploy/README.md](../deploy/README.md#the-mcp-for-ai-apps).
+
+## Tools
+
+| CLI command | MCP tool | Access |
+|---|---|---|
+| `shelf status`, `shelf config get` | `shelf_status` | Read |
+| `shelf login` | `shelf_login`, then `shelf_login_finish` | Write |
+| `shelf logout` | `shelf_logout` | Write |
+| `shelf set --name` | `shelf_set_device_name` | Write |
+| `shelf list` | `shelf_list` | Read |
+| `shelf info` | `shelf_info` | Read |
+| `shelf info --name --description` | `shelf_set_info` | Write |
+| `shelf public`, `unlisted`, `private` | `shelf_set_visibility` | Write |
+| `shelf archive`, `unarchive` | `shelf_set_archived` | Write |
+| `shelf check` | `shelf_check` | Read |
+| `shelf upload` | `shelf_upload` | Write |
+| `shelf delete` | `shelf_delete` | Write |
+| `shelf config set`, `unset` | None. Set `SHELF_URL` on the MCP server. | |
+
+No tool can change the server address. A bad instruction in a web page or a file could then send your files to a different server.
+
+### Two permissions
+
+1. **The AI app to the MCP.** You approve the app on Shelf's approval page. It shows if the app can only read, or can also change Sites.
+2. **The MCP to Shelf.** The MCP has its own CLI key. Ask the AI app to log in to Shelf. It calls `shelf_login` and shows you an address and a code. Approve the code. The key is on the Admin page as "Shelf MCP". It ends after 30 days, and then you log in again.
+
+All the apps that you approve use the same key. If you cancel the key, no app can use the Site tools.
+No tool returns the key.
+
+### Uploads
+
+- The app sends the contents of the files. The MCP cannot read files on your computer.
+- The CLI's Upload checks run on the files. Errors stop the upload. For warnings, the app must set `accept_warnings`.
+- To replace a Site, the app must set `replace`. To delete a Site, it must send the path two times.
+- One request can have 16 MiB, which is approximately 12 MiB of images or other binary files. For larger Sites, use the CLI.
+
+These arguments stop mistakes. They do not prove that you said yes, because the app sets them itself.
+Keep the tool approvals of your AI app on for the write tools.
+
+# Test the MCP locally
 
 Use the official MCP Inspector as the test client. No custom login script is needed.
 You start Shelf and the MCP. Inspector handles the browser login and calls the protected tool.
@@ -64,7 +103,7 @@ cargo run -p shelf-mcp
 
 Set the numeric ID to the same account as Shelf's Owner setting.
 This is an account ID, not a GitHub token. The Rust process does not read `server/.env` or need the GitHub client secret.
-It does not use a CLI key for this auth-only status tool.
+It saves the key from `shelf_login` in `cli/.shelf-mcp-key.json`. Git ignores this file.
 
 You can put any of these settings in `cli/.env`. The defaults are:
 
@@ -75,6 +114,9 @@ You can put any of these settings in `cli/.env`. The defaults are:
 | `SHELF_URL` | `http://localhost:8080` | The trusted Shelf issuer. |
 | `OWNER_GITHUB_ID` | Required | The allowed Owner account. |
 | `SHELF_MCP_ALLOWED_ORIGINS` | MCP's own origin | Optional comma-separated browser origins. No wildcard origins. |
+| `SHELF_MCP_KEY_FILE` | `.shelf-mcp-key.json` | The file for the key from `shelf_login`. |
+| `SHELF_KEY` | None | Optional CLI key. The MCP uses it in place of the key file, and `shelf_login` is off. |
+| `SHELF_MCP_MAX_BODY_BYTES` | `16777216` | The largest request, with the files of an upload. |
 
 Plain HTTP is allowed only on loopback hosts. Remote URLs require HTTPS.
 Host and Origin checks reject requests addressed to another host or sent from an unapproved web origin.
@@ -141,7 +183,7 @@ It does not follow redirects or cache accepted tokens. If Shelf cannot check a t
 `/oauth/session` accepts only the token in the Authorization header. Browser cookies and CLI keys do not grant MCP access.
 
 The authorization server supports preconfigured public clients with PKCE. It does not provide dynamic client registration.
-For a future ChatGPT connection, configure the client ID and exact callback URLs in advance.
+For ChatGPT or Claude, configure the client ID and exact callback URLs in advance.
 The local test does not establish that a scheduled ChatGPT task can write without approval.
 ChatGPT cannot reach a loopback endpoint on your computer. A remote test needs HTTPS hosting or an MCP tunnel.
 
@@ -159,4 +201,12 @@ cd ../cli
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+```
+
+To test the real `shelf-mcp` with the real server, build it first. From the repo root:
+
+```bash
+(cd cli && cargo build --locked)
+cd server
+SHELF_MCP_TEST_BIN="$PWD/../cli/target/debug/shelf-mcp" go test -run TestRustMCP ./internal/server
 ```

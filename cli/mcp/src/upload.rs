@@ -1,12 +1,12 @@
 //! Check and upload. The AI app sends the file contents: the MCP can run on a
 //! different computer, so a local path has no use.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -180,10 +180,30 @@ fn run_checks(
     if kind == Kind::File && (files.len() != 1 || files[0].name.contains('/')) {
         bail!("For kind \"file\", send exactly one file, with no folder in its name.");
     }
+    for file in &files {
+        check_file_name(&file.name)?;
+    }
+    // As in the CLI, skipped files do not count. They never reach the disk.
+    let mut skipped = BTreeSet::new();
+    let files: Vec<FileArg> = files
+        .into_iter()
+        .filter(|file| match skipped_part(&file.name) {
+            Some(part) if kind == Kind::Folder => {
+                skipped.insert(part.to_owned());
+                false
+            }
+            _ => true,
+        })
+        .collect();
     // Before the disk: many small files and folders can fill it.
     let mut folders = HashSet::new();
     for file in &files {
-        check_file_name(&file.name)?;
+        if file.name.matches('/').count() > MAX_SLASHES {
+            bail!(
+                "{:?} is in too many folders. The limit is {MAX_SLASHES}.",
+                file.name
+            );
+        }
         folders.extend(file.name.match_indices('/').map(|(i, _)| &file.name[..i]));
         if files.len() + folders.len() > limits.entries {
             bail!("More than {} files and folders.", limits.entries);
@@ -198,19 +218,31 @@ fn run_checks(
         write(&dir, &file)?;
     }
     let mut up = checks::check(&source, limits, allow_secrets)?;
+    up.skipped.extend(skipped);
     for error in &mut up.errors {
         *error = error.replace("add --allow-secrets", "set allow_secrets to true");
     }
     Ok(up)
 }
 
+/// The first part of the name that an upload leaves out, as the CLI shows it:
+/// ".env", or "a/node_modules/" for a folder.
+fn skipped_part(name: &str) -> Option<&str> {
+    let mut start = 0;
+    for part in name.split_inclusive('/') {
+        let end = start + part.len();
+        if checks::is_skipped(part.trim_end_matches('/')) {
+            return Some(&name[..end]);
+        }
+        start = end;
+    }
+    None
+}
+
 /// The name comes from outside. It must stay in the temp folder on all systems.
 fn check_file_name(name: &str) -> Result<()> {
     if name.len() > MAX_NAME {
         bail!("A file name is longer than {MAX_NAME} bytes.");
-    }
-    if name.matches('/').count() > MAX_SLASHES {
-        bail!("{name:?} is in too many folders. The limit is {MAX_SLASHES}.");
     }
     let safe = name
         .split('/')
@@ -236,7 +268,10 @@ fn write(dir: &TempDir, file: &FileArg) -> Result<()> {
     let path: PathBuf = dir.path().join(name);
     fs::create_dir_all(path.parent().expect("a file in the temp folder"))
         .and_then(|()| File::create_new(&path)?.write_all(bytes))
-        .with_context(|| format!("Cannot use the file {name}. Is the name in the list two times?"))
+        .map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => anyhow!("The file {name} is in the list two times."),
+            _ => anyhow!("Cannot write the file {name} on the MCP server: {e}"),
+        })
 }
 
 #[cfg(test)]
@@ -286,6 +321,18 @@ mod tests {
         assert_eq!(up.files, ["css/a.css", "index.html"]);
         assert_eq!(up.data, [b"x", b"x"]);
         assert_eq!(up.skipped, [".env"]);
+        let up = run(
+            Kind::Folder,
+            &[
+                "index.html",
+                "a/node_modules/x/y.js",
+                "a/node_modules/z",
+                ".git/a",
+            ],
+        )
+        .unwrap();
+        assert_eq!(up.files, ["index.html"]);
+        assert_eq!(up.skipped, [".git/", "a/node_modules/"]);
         assert_eq!(run(Kind::Folder, &["a.html"]).unwrap().errors.len(), 1);
         assert_eq!(
             run(Kind::File, &["index.html"]).unwrap().kind,
@@ -305,6 +352,14 @@ mod tests {
         // index.html, a/, a/b/, a/b/c: 4 entries.
         let got = run_checks(Kind::Folder, files(&["index.html", "a/b/c"]), &few, false);
         assert!(got.unwrap_err().to_string().contains("More than 3"));
+        let skipped = [
+            "index.html",
+            "node_modules/a",
+            "node_modules/b/c",
+            ".x",
+            ".y",
+        ];
+        assert!(run_checks(Kind::Folder, files(&skipped), &few, false).is_ok());
         for name in ["a".repeat(MAX_NAME + 1), "a/".repeat(MAX_SLASHES + 1) + "a"] {
             assert!(run_checks(Kind::Folder, files(&[&name]), &DEFAULT_LIMITS, false).is_err());
         }

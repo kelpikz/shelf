@@ -32,14 +32,10 @@ The site is currently live at https://files.ajitha.fyi
 - **Upload checks.** Before an upload, the CLI finds broken links, links that start with `/`, and secrets such as API keys.
 - **GitHub login.** One Owner only, and no sign-up. The CLI logs in through the browser, the same as `gh auth login`.
 - **Admin page.** Manage Sites and CLI keys in the browser.
-- **Small and simple.** One Go process, one SQLite file, and one Docker image.
+- **MCP for AI apps.** An AI app such as Claude can upload and manage Sites, after your approval. See [mcp/README.md](mcp/README.md).
+- **Small and simple.** One Go process, one SQLite file, and one Docker image. The MCP is an optional second image.
 
 ## The CLI
-
-### Test MCP login
-
-The MCP auth base reuses the Owner's GitHub login. It has one protected tool, `shelf_status`.
-See [mcp/README.md](mcp/README.md) for the local test. Site tools are not part of this base yet.
 
 ### Install
 
