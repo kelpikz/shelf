@@ -4,10 +4,11 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use shelf_core::client::{Client, SiteKind, Visibility};
+use shelf_core::util::size;
+use shelf_core::{checks, pack};
 
-use crate::client::{Client, SiteKind, Visibility};
-use crate::util::size;
-use crate::{checks, current_key, pack, report, ui};
+use crate::{current_key, report, ui};
 
 /// Gives true when the Site was uploaded, false when the Owner cancelled.
 pub fn run(

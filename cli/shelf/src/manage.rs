@@ -1,11 +1,9 @@
 //! Site management commands. All writes use the CLI key.
 
-use crate::{
-    client::{Client, Site, SiteChange, Visibility},
-    current_key, ui,
-};
+use crate::{current_key, ui};
 use anstream::println;
 use anyhow::{Result, bail};
+use shelf_core::client::{Client, Site, SiteChange, Visibility};
 use std::io::{self, BufRead, Write};
 
 fn connection(server: &str) -> Result<(Client, String)> {

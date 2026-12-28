@@ -162,6 +162,7 @@ flowchart LR
 |---|---|
 | `server/` | The Go server: login, Admin page, API, Sites, and serving. |
 | `cli/shelf/` | The Rust CLI. The command is `shelf`. |
+| `cli/mcp/` | The Rust MCP server. The program is `shelf-mcp`. |
 | `cli/core/` | The Rust library with the Upload checks, the packer, and the API client. |
 | `deploy/` | How to run the server with Docker. |
 | `Dockerfile`, `compose.yaml` | The image and the container settings. |

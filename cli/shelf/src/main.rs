@@ -2,7 +2,6 @@ mod config;
 mod keystore;
 mod login;
 mod manage;
-mod mcp;
 mod ui;
 mod upload;
 
@@ -16,12 +15,12 @@ use anstream::println;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use reqwest::Url;
-use shelf_core::{checks, client, pack, util};
+use shelf_core::client::{self, Client, SiteChange, Visibility};
+use shelf_core::util::{now, size};
+use shelf_core::{checks, pack};
 
-use client::{Client, SiteChange, Visibility};
 use config::Source;
 use ui::{BOLD, CODE, LINK};
-use util::{now, size};
 
 const DEFAULT_SERVER: &str = "https://files-admin.ajitha.fyi";
 
@@ -34,8 +33,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve the authenticated MCP endpoint (settings come from env variables)
-    Mcp,
     /// List Public, Unlisted, and Private Sites
     List {
         /// Include Archived Sites
@@ -135,7 +132,6 @@ enum ConfigAction {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Mcp => mcp::run(),
         // No server check first: this command must work to fix a bad saved server.
         Command::Config { action } => config_command(action),
         command => active_server().and_then(|(server, _)| run(&server, command)),
@@ -193,7 +189,6 @@ fn run(server: &str, command: Command) -> Result<()> {
             Ok(())
         }
         Command::Config { .. } => unreachable!("handled in main"),
-        Command::Mcp => unreachable!("handled in main"),
     }
 }
 
