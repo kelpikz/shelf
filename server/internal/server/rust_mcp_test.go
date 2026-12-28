@@ -435,12 +435,23 @@ func TestRustMCPUploads(t *testing.T) {
 
 	// A replacement needs replace, removes the old files, and keeps the settings.
 	m.refused(t, token, "shelf_upload", args("file", nil, text("notes.txt", "new")), "set replace to true")
-	if got, _, _ := m.sites.Get(ctx, "site"); got.Version() != site.Version() {
-		t.Fatal("replaced without replace")
+	// The server would refuse these only after the files are replaced.
+	for _, info := range []obj{
+		{"name": strings.Repeat("é", 81)},
+		{"name": "two\nlines"},
+		{"description": strings.Repeat("é", 281)},
+		{"description": "two\nlines"},
+	} {
+		info["replace"] = true
+		m.refused(t, token, "shelf_upload", args("file", info, text("notes.txt", "new")), "on one line")
 	}
-	m.ok(t, token, "shelf_upload", args("file", obj{"replace": true}, text("notes.txt", "new")))
+	if got, _, _ := m.sites.Get(ctx, "site"); got.Version() != site.Version() {
+		t.Fatal("a refused replacement changed the files")
+	}
+	longest := strings.Repeat("é", 280)
+	m.ok(t, token, "shelf_upload", args("file", obj{"replace": true, "description": longest + "\n"}, text("notes.txt", "new")))
 	site, _, _ = m.sites.Get(ctx, "site")
-	if site.Kind != sites.File || site.Visibility != sites.Public || site.Name != "My Site" {
+	if site.Kind != sites.File || site.Visibility != sites.Public || site.Name != "My Site" || site.Description != longest {
 		t.Fatalf("replacement: %+v", site)
 	}
 	if got := body(m.get(filesURL + "/site")); got != "new" {
