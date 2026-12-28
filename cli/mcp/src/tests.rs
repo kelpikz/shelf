@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::Identity;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use shelf_core::util::now;
@@ -13,6 +14,11 @@ fn settings() -> Settings {
         "",
     )
     .unwrap()
+}
+
+fn app(config: Settings) -> Router {
+    let shelf = Shelf::new(config.issuer.clone(), "no-key-file.json".into(), None);
+    router(config, shelf).unwrap()
 }
 
 #[test]
@@ -49,7 +55,7 @@ fn configuration_refuses_remote_http_and_unsafe_urls() {
 
 #[tokio::test]
 async fn discovery_is_public_but_cookie_only_and_bad_hosts_cannot_call_tools() {
-    let app = router(settings()).unwrap();
+    let app = app(settings());
     let response = app
         .clone()
         .oneshot(
@@ -151,7 +157,7 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
         }
     }));
     let server = tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
-    let app = router(config).unwrap();
+    let app = app(config);
     for payload in [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
@@ -175,10 +181,13 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
         assert!(result.get("error").is_none(), "{result}");
         assert!(!String::from_utf8_lossy(&body).contains("test-opaque-token"));
         if payload["method"] == "tools/list" {
-            assert_eq!(result["result"]["tools"][0]["name"], "shelf_status")
+            let tools = result["result"]["tools"].as_array().unwrap();
+            assert!(tools.iter().any(|t| t["name"] == "shelf_status"));
         }
         if payload["method"] == "tools/call" {
-            assert_eq!(result["result"]["structuredContent"]["authenticated"], true)
+            let status = &result["result"]["structuredContent"];
+            assert_eq!(status["authenticated"], true);
+            assert_eq!(status["logged_in"], false);
         }
     }
     revoked.store(true, Ordering::SeqCst);

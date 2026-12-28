@@ -1,6 +1,8 @@
 mod auth;
+mod key;
 #[cfg(test)]
 mod tests;
+mod tools;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -9,66 +11,22 @@ use anyhow::Result;
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{StatusCode, header, request::Parts},
+    http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
-use rmcp::{
-    ErrorData, ServerHandler,
-    handler::server::{router::tool::ToolRouter, tool::Extension},
-    model::{CallToolResult, ServerCapabilities, ServerConfig},
-    tool, tool_handler, tool_router,
-    transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-    },
+use rmcp::transport::streamable_http_server::{
+    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use serde_json::json;
 
-use auth::{Identity, Settings};
+use auth::Settings;
+use key::Shelf;
+use tools::Tools;
 
-#[derive(Clone)]
-struct Tools {
-    tool_router: ToolRouter<Self>,
-}
-
-#[tool_router]
-impl Tools {
-    fn new() -> Self {
-        Self {
-            tool_router: Self::tool_router(),
-        }
-    }
-
-    #[tool(
-        description = "Check the authenticated Owner's Shelf MCP connection. Returns identity and expiry, never credentials.",
-        annotations(
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    fn shelf_status(
-        &self,
-        Extension(parts): Extension<Parts>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let identity = parts
-            .extensions
-            .get::<Identity>()
-            .ok_or_else(|| ErrorData::internal_error("Authentication context is missing.", None))?;
-        Ok(CallToolResult::structured(
-            json!({"authenticated":true,"owner_github_id":identity.sub,"access_expires_at":identity.expires_at,"scope":identity.scope}),
-        ))
-    }
-}
-
-#[tool_handler(router = self.tool_router)]
-impl ServerHandler for Tools {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions("Shelf MCP auth base. Only shelf_status is available. Site changes are not implemented here yet.")
-    }
-}
+/// What the MCP asks for. A connection with only shelf:read cannot change Sites.
+const SCOPES: [&str; 2] = ["shelf:read", "shelf:write"];
 
 #[derive(Clone)]
 struct AppState {
@@ -76,13 +34,14 @@ struct AppState {
     http: reqwest::Client,
 }
 
-fn router(config: Settings) -> Result<Router> {
+fn router(config: Settings, shelf: Shelf) -> Result<Router> {
     let state = Arc::new(AppState {
         config,
         http: auth::http_client()?,
     });
+    let shelf = Arc::new(shelf);
     let service = StreamableHttpService::new(
-        || Ok(Tools::new()),
+        move || Ok(Tools::new(shelf.clone())),
         LocalSessionManager::default().into(),
         StreamableHttpServerConfig::default()
             // rmcp allows only loopback hosts by default; check_address enforces the configured host.
@@ -104,7 +63,7 @@ fn router(config: Settings) -> Result<Router> {
 
 async fn metadata(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     Json(
-        json!({"resource":state.config.resource,"authorization_servers":[state.config.issuer],"scopes_supported":["shelf:read"],"bearer_methods_supported":["header"]}),
+        json!({"resource":state.config.resource,"authorization_servers":[state.config.issuer],"scopes_supported":SCOPES,"bearer_methods_supported":["header"]}),
     )
 }
 
@@ -115,8 +74,9 @@ fn challenge(config: &Settings) -> Response {
     )
         .into_response();
     let value = format!(
-        "Bearer resource_metadata=\"{}\", scope=\"shelf:read\"",
-        config.metadata_url()
+        "Bearer resource_metadata=\"{}\", scope=\"{}\"",
+        config.metadata_url(),
+        SCOPES.join(" ")
     );
     if let Ok(value) = value.parse() {
         response
@@ -255,9 +215,10 @@ fn run() -> Result<()> {
     let bind = config.bind;
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async move {
-        let app = router(config)?;
+        let shelf = Shelf::load(config.issuer.clone());
+        let app = router(config, shelf)?;
         let listener = tokio::net::TcpListener::bind(bind).await?;
-        eprintln!("Shelf MCP listening on {bind}. Only shelf_status is enabled.");
+        eprintln!("Shelf MCP listening on {bind}.");
         axum::serve(listener, app)
             .with_graceful_shutdown(async {
                 let _ = tokio::signal::ctrl_c().await;

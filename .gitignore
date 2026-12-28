@@ -13,3 +13,6 @@ server/data/
 
 # Rust build output
 cli/target/
+
+# The key of a local shelf-mcp
+.shelf-mcp-key.json*

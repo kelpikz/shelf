@@ -79,10 +79,7 @@ impl Settings {
             && identity.sub == self.owner
             && identity.aud == self.resource
             && identity.expires_at > now()
-            && identity
-                .scope
-                .split_ascii_whitespace()
-                .any(|s| s == "shelf:read")
+            && identity.has("shelf:read")
     }
 
     pub fn metadata_url(&self) -> String {
@@ -131,6 +128,16 @@ pub(super) struct Identity {
     pub aud: String,
     pub scope: String,
     pub expires_at: i64,
+}
+
+impl Identity {
+    fn has(&self, scope: &str) -> bool {
+        self.scope.split_ascii_whitespace().any(|s| s == scope)
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.has("shelf:write")
+    }
 }
 
 pub(super) fn http_client() -> Result<reqwest::Client> {
