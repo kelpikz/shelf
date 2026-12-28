@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -16,14 +15,18 @@ use shelf_core::checks::{self, DEFAULT_LIMITS, Limits, Upload};
 use shelf_core::client::{SiteChange, SiteKind, Visibility};
 use shelf_core::pack::pack;
 use tempfile::TempDir;
+use tokio::sync::Mutex;
 
 use crate::key::Shelf;
 use crate::tools::check_name;
 
-/// Only one check or upload runs at a time: each one uses much memory.
-static ONE: Mutex<()> = Mutex::new(());
+/// Held during a check or an upload: they share the small temp disk, and two
+/// uploads must not both find a new path free.
+pub(super) static ONE: Mutex<()> = Mutex::const_new(());
 
+// The same as in the server's checkName.
 const MAX_NAME: usize = 1024;
+const MAX_SLASHES: usize = 15;
 
 #[derive(Clone, Copy, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -88,7 +91,6 @@ pub(super) struct UploadArgs {
 }
 
 pub(super) fn check(shelf: &Shelf, args: CheckArgs) -> Result<Value> {
-    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     // The same as `shelf check`: the defaults when there is no key or no answer.
     let (limits, from) = match shelf
         .connect()
@@ -117,7 +119,6 @@ pub(super) fn check(shelf: &Shelf, args: CheckArgs) -> Result<Value> {
 
 pub(super) fn upload(shelf: &Shelf, args: UploadArgs) -> Result<Value> {
     check_name(args.name.as_deref())?; // before the upload, not after
-    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let (client, key) = shelf.connect()?;
     let limits = client.limits(&key)?;
     let mut up = run_checks(args.kind, args.files, &limits, args.allow_secrets)?;
@@ -179,16 +180,14 @@ fn run_checks(
     if kind == Kind::File && (files.len() != 1 || files[0].name.contains('/')) {
         bail!("For kind \"file\", send exactly one file, with no folder in its name.");
     }
+    // Before the disk: many small files and folders can fill it.
+    let mut folders = HashSet::new();
     for file in &files {
         check_file_name(&file.name)?;
-    }
-    // Before the disk: many small files and folders can fill it.
-    let folders: HashSet<&str> = files
-        .iter()
-        .flat_map(|f| f.name.match_indices('/').map(|(i, _)| &f.name[..i]))
-        .collect();
-    if files.len() + folders.len() > limits.entries {
-        bail!("More than {} files and folders.", limits.entries);
+        folders.extend(file.name.match_indices('/').map(|(i, _)| &file.name[..i]));
+        if files.len() + folders.len() > limits.entries {
+            bail!("More than {} files and folders.", limits.entries);
+        }
     }
     let dir = TempDir::new().context("Cannot make a temp folder.")?;
     let source = match kind {
@@ -209,6 +208,9 @@ fn run_checks(
 fn check_file_name(name: &str) -> Result<()> {
     if name.len() > MAX_NAME {
         bail!("A file name is longer than {MAX_NAME} bytes.");
+    }
+    if name.matches('/').count() > MAX_SLASHES {
+        bail!("{name:?} is in too many folders. The limit is {MAX_SLASHES}.");
     }
     let safe = name
         .split('/')
@@ -303,7 +305,8 @@ mod tests {
         // index.html, a/, a/b/, a/b/c: 4 entries.
         let got = run_checks(Kind::Folder, files(&["index.html", "a/b/c"]), &few, false);
         assert!(got.unwrap_err().to_string().contains("More than 3"));
-        let long = "a/".repeat(MAX_NAME) + "a";
-        assert!(run_checks(Kind::Folder, files(&[&long]), &DEFAULT_LIMITS, false).is_err());
+        for name in ["a".repeat(MAX_NAME + 1), "a/".repeat(MAX_SLASHES + 1) + "a"] {
+            assert!(run_checks(Kind::Folder, files(&[&name]), &DEFAULT_LIMITS, false).is_err());
+        }
     }
 }

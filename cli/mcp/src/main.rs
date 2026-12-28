@@ -6,7 +6,7 @@ mod tools;
 mod upload;
 
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 use axum::{
@@ -21,6 +21,7 @@ use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use serde_json::json;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use auth::Settings;
 use key::Shelf;
@@ -29,10 +30,21 @@ use tools::Tools;
 /// What the MCP asks for. A connection with only shelf:read cannot change Sites.
 const SCOPES: [&str; 2] = ["shelf:read", "shelf:write"];
 
+/// Only one request larger than this is in memory at a time.
+const LARGE: u64 = 1 << 20;
+
+/// The permit of a large request.
+type LargeRequest = Arc<OwnedSemaphorePermit>;
+
+/// Dead after the client disconnects. rmcp runs a tool in its own task, which
+/// a disconnect does not stop.
+type OpenRequest = Weak<()>;
+
 #[derive(Clone)]
 struct AppState {
     config: Settings,
     http: reqwest::Client,
+    large: Arc<Semaphore>,
 }
 
 fn router(config: Settings, shelf: Shelf) -> Result<Router> {
@@ -40,6 +52,7 @@ fn router(config: Settings, shelf: Shelf) -> Result<Router> {
     let state = Arc::new(AppState {
         config,
         http: auth::http_client()?,
+        large: Arc::new(Semaphore::new(1)),
     });
     let shelf = Arc::new(shelf);
     let service = StreamableHttpService::new(
@@ -114,7 +127,18 @@ async fn require_owner(
     match auth::verify(&state.config, &state.http, token).await {
         Ok(Some(identity)) => {
             request.extensions_mut().insert(identity);
-            next.run(request).await
+            // Before the body is read, so that a waiting request uses no memory.
+            if is_large(&request) {
+                let permit = state.large.clone().acquire_owned().await;
+                let permit: LargeRequest = Arc::new(permit.expect("never closed"));
+                request.extensions_mut().insert(permit);
+            }
+            let open = Arc::new(());
+            let link: OpenRequest = Arc::downgrade(&open);
+            request.extensions_mut().insert(link);
+            let response = next.run(request).await;
+            drop(open);
+            response
         }
         Ok(None) => challenge(&state.config),
         Err(_) => (
@@ -123,6 +147,16 @@ async fn require_owner(
         )
             .into_response(),
     }
+}
+
+/// A POST without a length can be large too.
+fn is_large(request: &Request) -> bool {
+    request.method() == axum::http::Method::POST
+        && request
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            .is_none_or(|length| length > LARGE)
 }
 
 async fn check_address(

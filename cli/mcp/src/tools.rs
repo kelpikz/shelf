@@ -18,6 +18,7 @@ use shelf_core::client::{self, SiteChange};
 use crate::auth::Identity;
 use crate::key::Shelf;
 use crate::upload::{self, CheckArgs, UploadArgs};
+use crate::{LargeRequest, OpenRequest};
 
 const INSTRUCTIONS: &str = "\
 Shelf hosts static files for its Owner. A Site is one file or one folder at one path.
@@ -310,7 +311,9 @@ impl Tools {
         Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<CheckArgs>,
     ) -> Result<CallToolResult, ErrorData> {
+        let one = upload::ONE.lock().await;
         self.run(&parts, Access::Read, move |shelf| {
+            let _one = one;
             upload::check(shelf, args)
         })
         .await
@@ -329,7 +332,17 @@ impl Tools {
         Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<UploadArgs>,
     ) -> Result<CallToolResult, ErrorData> {
+        let one = upload::ONE.lock().await;
+        // The wait can be long. Do not change a Site for a client that is gone.
+        if parts
+            .extensions
+            .get::<OpenRequest>()
+            .is_none_or(|open| open.strong_count() == 0)
+        {
+            return Ok(refused("The request was cancelled. Nothing was uploaded."));
+        }
         self.run(&parts, Access::Write, move |shelf| {
+            let _one = one;
             upload::upload(shelf, args)
         })
         .await
@@ -387,9 +400,13 @@ impl Tools {
             ));
         }
         let shelf = self.shelf.clone();
-        let result = tokio::task::spawn_blocking(move || work(&shelf))
-            .await
-            .map_err(|_| ErrorData::internal_error("The tool stopped.", None))?;
+        let large = parts.extensions.get::<LargeRequest>().cloned();
+        let result = tokio::task::spawn_blocking(move || {
+            let _large = large; // until the work ends, also after a disconnect
+            work(&shelf)
+        })
+        .await
+        .map_err(|_| ErrorData::internal_error("The tool stopped.", None))?;
         Ok(match result {
             Ok(value) => CallToolResult::structured(value),
             // The API text for this error names a CLI command.
