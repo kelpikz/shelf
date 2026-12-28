@@ -1,9 +1,11 @@
 //! Check and upload. The AI app sends the file contents: the MCP can run on a
 //! different computer, so a local path has no use.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -17,6 +19,11 @@ use tempfile::TempDir;
 
 use crate::key::Shelf;
 use crate::tools::check_name;
+
+/// Only one check or upload runs at a time: each one uses much memory.
+static ONE: Mutex<()> = Mutex::new(());
+
+const MAX_NAME: usize = 1024;
 
 #[derive(Clone, Copy, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -80,7 +87,8 @@ pub(super) struct UploadArgs {
     description: Option<String>,
 }
 
-pub(super) fn check(shelf: &Shelf, args: &CheckArgs) -> Result<Value> {
+pub(super) fn check(shelf: &Shelf, args: CheckArgs) -> Result<Value> {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     // The same as `shelf check`: the defaults when there is no key or no answer.
     let (limits, from) = match shelf
         .connect()
@@ -89,7 +97,7 @@ pub(super) fn check(shelf: &Shelf, args: &CheckArgs) -> Result<Value> {
         Ok(limits) => (limits, "server"),
         Err(_) => (DEFAULT_LIMITS, "defaults"),
     };
-    let up = run_checks(args.kind, &args.files, &limits, args.allow_secrets)?;
+    let up = run_checks(args.kind, args.files, &limits, args.allow_secrets)?;
     let packed = if up.errors.is_empty() {
         Some(pack(&up, limits.packed)?.len())
     } else {
@@ -109,9 +117,10 @@ pub(super) fn check(shelf: &Shelf, args: &CheckArgs) -> Result<Value> {
 
 pub(super) fn upload(shelf: &Shelf, args: UploadArgs) -> Result<Value> {
     check_name(args.name.as_deref())?; // before the upload, not after
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let (client, key) = shelf.connect()?;
     let limits = client.limits(&key)?;
-    let up = run_checks(args.kind, &args.files, &limits, args.allow_secrets)?;
+    let mut up = run_checks(args.kind, args.files, &limits, args.allow_secrets)?;
     if !up.errors.is_empty() {
         bail!(
             "Nothing was uploaded. Fix these errors:\n{}",
@@ -125,6 +134,7 @@ pub(super) fn upload(shelf: &Shelf, args: UploadArgs) -> Result<Value> {
         );
     }
     let archive = pack(&up, limits.packed)?;
+    up.data = Vec::new(); // free it before the upload
     let old = client.check_path(&key, &args.path)?;
     if let Some(site) = old.as_ref().filter(|_| !args.replace) {
         bail!(
@@ -159,26 +169,35 @@ pub(super) fn upload(shelf: &Shelf, args: UploadArgs) -> Result<Value> {
 }
 
 /// Writes the files to a temp folder, so that the CLI's own checks can run on them.
+/// Takes the files, to free their memory after the write.
 fn run_checks(
     kind: Kind,
-    files: &[FileArg],
+    files: Vec<FileArg>,
     limits: &Limits,
     allow_secrets: bool,
 ) -> Result<Upload> {
     if kind == Kind::File && (files.len() != 1 || files[0].name.contains('/')) {
         bail!("For kind \"file\", send exactly one file, with no folder in its name.");
     }
-    if files.len() > limits.entries {
+    for file in &files {
+        check_file_name(&file.name)?;
+    }
+    // Before the disk: many small files and folders can fill it.
+    let folders: HashSet<&str> = files
+        .iter()
+        .flat_map(|f| f.name.match_indices('/').map(|(i, _)| &f.name[..i]))
+        .collect();
+    if files.len() + folders.len() > limits.entries {
         bail!("More than {} files and folders.", limits.entries);
     }
     let dir = TempDir::new().context("Cannot make a temp folder.")?;
-    for file in files {
-        write(&dir, file)?;
-    }
     let source = match kind {
         Kind::File => dir.path().join(&files[0].name),
         Kind::Folder => dir.path().to_path_buf(),
     };
+    for file in files {
+        write(&dir, &file)?;
+    }
     let mut up = checks::check(&source, limits, allow_secrets)?;
     for error in &mut up.errors {
         *error = error.replace("add --allow-secrets", "set allow_secrets to true");
@@ -186,15 +205,22 @@ fn run_checks(
     Ok(up)
 }
 
-fn write(dir: &TempDir, file: &FileArg) -> Result<()> {
-    let name = &file.name;
-    // The name comes from outside. It must stay in the temp folder on all systems.
+/// The name comes from outside. It must stay in the temp folder on all systems.
+fn check_file_name(name: &str) -> Result<()> {
+    if name.len() > MAX_NAME {
+        bail!("A file name is longer than {MAX_NAME} bytes.");
+    }
     let safe = name
         .split('/')
         .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', ':', '\0']));
     if !safe {
         bail!("{name:?} is not a valid file name. Use a name like \"css/site.css\".");
     }
+    Ok(())
+}
+
+fn write(dir: &TempDir, file: &FileArg) -> Result<()> {
+    let name = &file.name;
     let decoded;
     let bytes = match file.encoding {
         Encoding::Text => file.content.as_bytes(),
@@ -241,7 +267,7 @@ mod tests {
             ".",
             "x\0",
         ] {
-            let got = run_checks(Kind::Folder, &files(&[name]), &DEFAULT_LIMITS, false);
+            let got = run_checks(Kind::Folder, files(&[name]), &DEFAULT_LIMITS, false);
             assert!(
                 got.unwrap_err()
                     .to_string()
@@ -253,7 +279,7 @@ mod tests {
 
     #[test]
     fn files_go_through_the_cli_checks() {
-        let run = |kind, names: &[&str]| run_checks(kind, &files(names), &DEFAULT_LIMITS, false);
+        let run = |kind, names: &[&str]| run_checks(kind, files(names), &DEFAULT_LIMITS, false);
         let up = run(Kind::Folder, &["index.html", "css/a.css", ".env"]).unwrap();
         assert_eq!(up.files, ["css/a.css", "index.html"]);
         assert_eq!(up.data, [b"x", b"x"]);
@@ -266,5 +292,18 @@ mod tests {
         assert!(run(Kind::File, &["a", "b"]).is_err());
         assert!(run(Kind::File, &[]).is_err());
         assert!(run(Kind::Folder, &["index.html", "index.html"]).is_err());
+    }
+
+    #[test]
+    fn limits_stop_the_files_before_the_disk() {
+        let few = Limits {
+            entries: 3,
+            ..DEFAULT_LIMITS
+        };
+        // index.html, a/, a/b/, a/b/c: 4 entries.
+        let got = run_checks(Kind::Folder, files(&["index.html", "a/b/c"]), &few, false);
+        assert!(got.unwrap_err().to_string().contains("More than 3"));
+        let long = "a/".repeat(MAX_NAME) + "a";
+        assert!(run_checks(Kind::Folder, files(&[&long]), &DEFAULT_LIMITS, false).is_err());
     }
 }

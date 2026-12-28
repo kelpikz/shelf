@@ -311,7 +311,7 @@ impl Tools {
         Parameters(args): Parameters<CheckArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(&parts, Access::Read, move |shelf| {
-            upload::check(shelf, &args)
+            upload::check(shelf, args)
         })
         .await
     }
