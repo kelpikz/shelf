@@ -17,11 +17,12 @@ use shelf_core::client::{self, SiteChange};
 
 use crate::auth::Identity;
 use crate::key::Shelf;
+use crate::upload::{self, CheckArgs, UploadArgs};
 
 const INSTRUCTIONS: &str = "\
 Shelf hosts static files for its Owner. A Site is one file or one folder at one path.
 Call shelf_status first. If logged_in is false, call shelf_login and show the Owner the address and the code.
-A new Site is Private. Ask the Owner before you make a Site Public or Unlisted, replace it, or delete it.
+To upload, send the contents of all the files to shelf_upload. A new Site is Private. Ask the Owner before you make a Site Public or Unlisted, replace it, or delete it.
 If a result is unknown, check the Site with shelf_info. Do not repeat the change without a check.";
 
 #[derive(Clone)]
@@ -252,8 +253,8 @@ impl Tools {
         if args.name.is_none() && args.description.is_none() {
             return Ok(refused("Set the name, the description, or both."));
         }
-        if args.name.as_ref().is_some_and(|n| n.trim().is_empty()) {
-            return Ok(refused(NO_NAME));
+        if let Err(e) = check_name(args.name.as_deref()) {
+            return Ok(refused(&e.to_string()));
         }
         let change = SiteChange::info(args.name, args.description);
         self.change(&parts, args.path, change).await
@@ -298,6 +299,40 @@ impl Tools {
     ) -> Result<CallToolResult, ErrorData> {
         self.change(&parts, args.path, SiteChange::archived(args.archived))
             .await
+    }
+
+    #[tool(
+        description = "Run the Upload checks on files: limits, broken links, and secrets. Uploads nothing.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn shelf_check(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<CheckArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(&parts, Access::Read, move |shelf| {
+            upload::check(shelf, &args)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Upload one file or one folder to a Site. Runs the Upload checks first. A new Site is Private. A replacement removes all the old files and keeps the Visibility.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn shelf_upload(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<UploadArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(&parts, Access::Write, move |shelf| {
+            upload::upload(shelf, args)
+        })
+        .await
     }
 
     #[tool(
@@ -372,7 +407,13 @@ impl Tools {
 }
 
 const NO_SITE: &str = "No Site at this path.";
-const NO_NAME: &str = "A Site needs a name. The name cannot be empty.";
+
+pub(super) fn check_name(name: Option<&str>) -> Result<()> {
+    if name.is_some_and(|n| n.trim().is_empty()) {
+        bail!("A Site needs a name. The name cannot be empty.");
+    }
+    Ok(())
+}
 
 /// An error that the AI app can read and act on.
 fn refused(text: &str) -> CallToolResult {

@@ -3,6 +3,7 @@ mod key;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod upload;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -35,6 +36,7 @@ struct AppState {
 }
 
 fn router(config: Settings, shelf: Shelf) -> Result<Router> {
+    let max_body = config.max_body;
     let state = Arc::new(AppState {
         config,
         http: auth::http_client()?,
@@ -47,7 +49,8 @@ fn router(config: Settings, shelf: Shelf) -> Result<Router> {
             // rmcp allows only loopback hosts by default; check_address enforces the configured host.
             .disable_allowed_hosts()
             .with_legacy_session_mode(false)
-            .with_json_response(true),
+            .with_json_response(true)
+            .with_max_request_body_bytes(max_body),
     );
     let protected = Router::new()
         .route_service("/mcp", service)
@@ -57,7 +60,7 @@ fn router(config: Settings, shelf: Shelf) -> Result<Router> {
         .route("/.well-known/oauth-protected-resource", get(metadata))
         .merge(protected)
         .with_state(state.clone())
-        .layer(tower_http::limit::RequestBodyLimitLayer::new(64 * 1024))
+        .layer(tower_http::limit::RequestBodyLimitLayer::new(max_body))
         .layer(middleware::from_fn_with_state(state, check_address)))
 }
 
