@@ -17,11 +17,13 @@ use shelf_core::client::{self, SiteChange};
 
 use crate::auth::Identity;
 use crate::key::Shelf;
+use crate::upload::{self, CheckArgs, UploadArgs};
+use crate::{LargeRequest, OpenRequest};
 
 const INSTRUCTIONS: &str = "\
 Shelf hosts static files for its Owner. A Site is one file or one folder at one path.
 Call shelf_status first. If logged_in is false, call shelf_login and show the Owner the address and the code.
-A new Site is Private. Ask the Owner before you make a Site Public or Unlisted, replace it, or delete it.
+To upload, send the contents of all the files to shelf_upload. A new Site is Private. Ask the Owner before you make a Site Public or Unlisted, replace it, or delete it.
 If a result is unknown, check the Site with shelf_info. Do not repeat the change without a check.";
 
 #[derive(Clone)]
@@ -252,8 +254,8 @@ impl Tools {
         if args.name.is_none() && args.description.is_none() {
             return Ok(refused("Set the name, the description, or both."));
         }
-        if args.name.as_ref().is_some_and(|n| n.trim().is_empty()) {
-            return Ok(refused(NO_NAME));
+        if let Err(e) = check_info(args.name.as_deref(), args.description.as_deref()) {
+            return Ok(refused(&e.to_string()));
         }
         let change = SiteChange::info(args.name, args.description);
         self.change(&parts, args.path, change).await
@@ -298,6 +300,52 @@ impl Tools {
     ) -> Result<CallToolResult, ErrorData> {
         self.change(&parts, args.path, SiteChange::archived(args.archived))
             .await
+    }
+
+    #[tool(
+        description = "Run the Upload checks on files: limits, broken links, and secrets. Uploads nothing.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn shelf_check(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<CheckArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let one = upload::ONE.lock().await;
+        self.run(&parts, Access::Read, move |shelf| {
+            let _one = one;
+            upload::check(shelf, args)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Upload one file or one folder to a Site. Runs the Upload checks first. A new Site is Private. A replacement removes all the old files and keeps the Visibility.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn shelf_upload(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<UploadArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let one = upload::ONE.lock().await;
+        // The wait can be long. Do not change a Site for a client that is gone.
+        if parts
+            .extensions
+            .get::<OpenRequest>()
+            .is_none_or(|open| open.strong_count() == 0)
+        {
+            return Ok(refused("The request was cancelled. Nothing was uploaded."));
+        }
+        self.run(&parts, Access::Write, move |shelf| {
+            let _one = one;
+            upload::upload(shelf, args)
+        })
+        .await
     }
 
     #[tool(
@@ -352,9 +400,13 @@ impl Tools {
             ));
         }
         let shelf = self.shelf.clone();
-        let result = tokio::task::spawn_blocking(move || work(&shelf))
-            .await
-            .map_err(|_| ErrorData::internal_error("The tool stopped.", None))?;
+        let large = parts.extensions.get::<LargeRequest>().cloned();
+        let result = tokio::task::spawn_blocking(move || {
+            let _large = large; // until the work ends, also after a disconnect
+            work(&shelf)
+        })
+        .await
+        .map_err(|_| ErrorData::internal_error("The tool stopped.", None))?;
         Ok(match result {
             Ok(value) => CallToolResult::structured(value),
             // The API text for this error names a CLI command.
@@ -372,7 +424,20 @@ impl Tools {
 }
 
 const NO_SITE: &str = "No Site at this path.";
-const NO_NAME: &str = "A Site needs a name. The name cannot be empty.";
+
+/// The same rules as Change in the server's change.go.
+pub(super) fn check_info(name: Option<&str>, description: Option<&str>) -> Result<()> {
+    if name.is_some_and(|n| n.trim().is_empty()) {
+        bail!("A Site needs a name. The name cannot be empty.");
+    }
+    for (field, value, max) in [("name", name, 80), ("description", description, 280)] {
+        let value = value.unwrap_or_default().trim();
+        if value.chars().count() > max || value.contains(char::is_control) {
+            bail!("The {field} has at most {max} characters, on one line.");
+        }
+    }
+    Ok(())
+}
 
 /// An error that the AI app can read and act on.
 fn refused(text: &str) -> CallToolResult {

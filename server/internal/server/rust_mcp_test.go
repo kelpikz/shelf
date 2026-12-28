@@ -373,3 +373,98 @@ func TestRustMCPManagesSites(t *testing.T) {
 		t.Fatal("deleted Site remains")
 	}
 }
+
+func TestRustMCPUploads(t *testing.T) {
+	m := newMCP(t)
+	ctx := context.Background()
+	token := m.connect(t, "shelf:read shelf:write")
+	type obj = map[string]any
+	text := func(name, content string) obj { return obj{"name": name, "content": content} }
+	args := func(kind string, more obj, files ...obj) obj {
+		all := obj{"path": "site", "kind": kind, "files": files}
+		for k, v := range more {
+			all[k] = v
+		}
+		return all
+	}
+	check := func(allowSecrets bool, files ...obj) obj {
+		t.Helper()
+		return m.ok(t, token, "shelf_check", obj{"kind": "folder", "files": files, "allow_secrets": allowSecrets})
+	}
+
+	// The checks need no login.
+	if c := check(false, text("index.html", "hi")); c["ready"] != true || c["limits_from"] != "defaults" {
+		t.Fatalf("check without a login: %v", c)
+	}
+	m.refused(t, token, "shelf_upload", args("folder", nil, text("index.html", "hi")), "shelf_login")
+	m.shelfLogin(t, token)
+	if c := check(false, text("index.html", "hi"), text(".env", "x")); c["limits_from"] != "server" || len(c["not_uploaded"].([]any)) != 1 {
+		t.Fatalf("check: %v", c)
+	}
+
+	// Errors and warnings stop the upload.
+	secret := text("app.js", "let t = \"ghp_"+strings.Repeat("a", 36)+"\"")
+	index := text("index.html", "<h1>hi</h1>")
+	if c := check(false, index, secret); c["ready"] != false {
+		t.Fatalf("secret: %v", c)
+	}
+	m.refused(t, token, "shelf_upload", args("folder", nil, index, secret), "set allow_secrets to true")
+	m.refused(t, token, "shelf_upload", args("folder", nil, text("a.html", "hi")), "no index.html")
+	m.refused(t, token, "shelf_upload", args("folder", nil, text("index.html", "<img src='no.png'>")), "accept_warnings")
+	m.refused(t, token, "shelf_upload", args("folder", obj{"name": " "}, index), "cannot be empty")
+	if _, found, _ := m.sites.Get(ctx, "site"); found {
+		t.Fatal("a refused upload made a Site")
+	}
+
+	// A folder with a binary file, a name, and a description.
+	png := []byte{0x89, 'P', 'N', 'G', 0, 0xff, '\r', '\n'}
+	up := m.ok(t, token, "shelf_upload", args("folder", obj{"name": "My Site", "description": "Test"},
+		text("index.html", "<h1>héllo</h1><img src='img/a.png'>"),
+		obj{"name": "img/a.png", "content": base64.StdEncoding.EncodeToString(png), "encoding": "base64"}))
+	site, _, err := m.sites.Get(ctx, "site")
+	if err != nil || up["replaced"] != false || site.Kind != sites.Folder || site.Visibility != sites.Private || site.Name != "My Site" || site.Description != "Test" {
+		t.Fatalf("upload: %v %+v %v", up, site, err)
+	}
+	m.ok(t, token, "shelf_set_visibility", obj{"path": "site", "visibility": "public"})
+	if got := body(m.get(filesURL + "/site/")); got != "<h1>héllo</h1><img src='img/a.png'>" {
+		t.Fatalf("page: %q", got)
+	}
+	if got := body(m.get(filesURL + "/site/img/a.png")); got != string(png) {
+		t.Fatalf("image: %q", got)
+	}
+
+	// A replacement needs replace, removes the old files, and keeps the settings.
+	m.refused(t, token, "shelf_upload", args("file", nil, text("notes.txt", "new")), "set replace to true")
+	// The server would refuse these only after the files are replaced.
+	for _, info := range []obj{
+		{"name": strings.Repeat("é", 81)},
+		{"name": "two\nlines"},
+		{"description": strings.Repeat("é", 281)},
+		{"description": "two\nlines"},
+	} {
+		info["replace"] = true
+		m.refused(t, token, "shelf_upload", args("file", info, text("notes.txt", "new")), "on one line")
+	}
+	if got, _, _ := m.sites.Get(ctx, "site"); got.Version() != site.Version() {
+		t.Fatal("a refused replacement changed the files")
+	}
+	longest := strings.Repeat("é", 280)
+	m.ok(t, token, "shelf_upload", args("file", obj{"replace": true, "description": longest + "\n"}, text("notes.txt", "new")))
+	site, _, _ = m.sites.Get(ctx, "site")
+	if site.Kind != sites.File || site.Visibility != sites.Public || site.Name != "My Site" || site.Description != longest {
+		t.Fatalf("replacement: %+v", site)
+	}
+	if got := body(m.get(filesURL + "/site")); got != "new" {
+		t.Fatalf("file: %q", got)
+	}
+
+	// More than the 4 MiB default of the MCP library.
+	big := strings.Repeat("0123456789abcdef", 6<<20/16)
+	m.ok(t, token, "shelf_upload", args("folder", obj{"replace": true}, index, text("big.txt", big)))
+	if got := body(m.get(filesURL + "/site/big.txt")); got != big {
+		t.Fatalf("big file: %d bytes", len(got))
+	}
+
+	reader := m.connect(t, "shelf:read")
+	m.refused(t, reader, "shelf_upload", args("folder", obj{"replace": true}, index), "can only read")
+}

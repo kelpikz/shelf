@@ -3,9 +3,10 @@ mod key;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod upload;
 
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 use axum::{
@@ -20,6 +21,7 @@ use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use serde_json::json;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use auth::Settings;
 use key::Shelf;
@@ -28,16 +30,29 @@ use tools::Tools;
 /// What the MCP asks for. A connection with only shelf:read cannot change Sites.
 const SCOPES: [&str; 2] = ["shelf:read", "shelf:write"];
 
+/// Only one request larger than this is in memory at a time.
+const LARGE: u64 = 1 << 20;
+
+/// The permit of a large request.
+type LargeRequest = Arc<OwnedSemaphorePermit>;
+
+/// Dead after the client disconnects. rmcp runs a tool in its own task, which
+/// a disconnect does not stop.
+type OpenRequest = Weak<()>;
+
 #[derive(Clone)]
 struct AppState {
     config: Settings,
     http: reqwest::Client,
+    large: Arc<Semaphore>,
 }
 
 fn router(config: Settings, shelf: Shelf) -> Result<Router> {
+    let max_body = config.max_body;
     let state = Arc::new(AppState {
         config,
         http: auth::http_client()?,
+        large: Arc::new(Semaphore::new(1)),
     });
     let shelf = Arc::new(shelf);
     let service = StreamableHttpService::new(
@@ -47,7 +62,8 @@ fn router(config: Settings, shelf: Shelf) -> Result<Router> {
             // rmcp allows only loopback hosts by default; check_address enforces the configured host.
             .disable_allowed_hosts()
             .with_legacy_session_mode(false)
-            .with_json_response(true),
+            .with_json_response(true)
+            .with_max_request_body_bytes(max_body),
     );
     let protected = Router::new()
         .route_service("/mcp", service)
@@ -57,7 +73,7 @@ fn router(config: Settings, shelf: Shelf) -> Result<Router> {
         .route("/.well-known/oauth-protected-resource", get(metadata))
         .merge(protected)
         .with_state(state.clone())
-        .layer(tower_http::limit::RequestBodyLimitLayer::new(64 * 1024))
+        .layer(tower_http::limit::RequestBodyLimitLayer::new(max_body))
         .layer(middleware::from_fn_with_state(state, check_address)))
 }
 
@@ -111,7 +127,18 @@ async fn require_owner(
     match auth::verify(&state.config, &state.http, token).await {
         Ok(Some(identity)) => {
             request.extensions_mut().insert(identity);
-            next.run(request).await
+            // Before the body is read, so that a waiting request uses no memory.
+            if is_large(&request) {
+                let permit = state.large.clone().acquire_owned().await;
+                let permit: LargeRequest = Arc::new(permit.expect("never closed"));
+                request.extensions_mut().insert(permit);
+            }
+            let open = Arc::new(());
+            let link: OpenRequest = Arc::downgrade(&open);
+            request.extensions_mut().insert(link);
+            let response = next.run(request).await;
+            drop(open);
+            response
         }
         Ok(None) => challenge(&state.config),
         Err(_) => (
@@ -120,6 +147,16 @@ async fn require_owner(
         )
             .into_response(),
     }
+}
+
+/// A POST without a length can be large too.
+fn is_large(request: &Request) -> bool {
+    request.method() == axum::http::Method::POST
+        && request
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            .is_none_or(|length| length > LARGE)
 }
 
 async fn check_address(
