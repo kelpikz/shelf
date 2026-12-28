@@ -3,8 +3,7 @@
 
 use anyhow::{Context, Result};
 use keyring::{Entry, Error};
-
-use crate::client::SavedKey;
+use shelf_core::client::SavedKey;
 
 const SERVICE: &str = "shelf";
 

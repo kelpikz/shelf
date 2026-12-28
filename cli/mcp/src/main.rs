@@ -24,7 +24,6 @@ use rmcp::{
     },
 };
 use serde_json::json;
-use shelf_core::util;
 
 use auth::{Identity, Settings};
 

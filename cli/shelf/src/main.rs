@@ -15,12 +15,12 @@ use anstream::println;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use reqwest::Url;
-use shelf_core::{checks, client, pack, util};
+use shelf_core::client::{self, Client, SiteChange, Visibility};
+use shelf_core::util::{now, size};
+use shelf_core::{checks, pack};
 
-use client::{Client, SiteChange, Visibility};
 use config::Source;
 use ui::{BOLD, CODE, LINK};
-use util::{now, size};
 
 const DEFAULT_SERVER: &str = "https://files-admin.ajitha.fyi";
 

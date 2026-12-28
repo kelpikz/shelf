@@ -3,6 +3,7 @@ use std::{net::SocketAddr, time::Duration};
 use anyhow::{Context, Result, bail};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
+use shelf_core::util::now;
 
 #[derive(Clone)]
 pub(super) struct Settings {
@@ -77,7 +78,7 @@ impl Settings {
         identity.iss == self.issuer
             && identity.sub == self.owner
             && identity.aud == self.resource
-            && identity.expires_at > crate::util::now()
+            && identity.expires_at > now()
             && identity
                 .scope
                 .split_ascii_whitespace()

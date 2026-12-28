@@ -3,8 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-
-use crate::client::{Poll, SavedKey};
+use shelf_core::client::{Poll, SavedKey};
 
 const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
 const MIN_INTERVAL: Duration = Duration::from_secs(1);
