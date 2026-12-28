@@ -322,3 +322,30 @@ func TestOAuthVisitorsCannotFillPendingRequests(t *testing.T) {
 		t.Fatalf("Owner is blocked: %d", resp.StatusCode)
 	}
 }
+
+func TestOAuthConsentSaysWhatTheScopeAllows(t *testing.T) {
+	h, c, _ := oauthApp(t)
+	for _, tc := range []struct {
+		scope string
+		code  int
+		text  string
+	}{
+		{"shelf:read", 200, "It cannot upload, change, or delete Sites."},
+		{"shelf:read shelf:write", 200, "upload, change, and delete Sites"},
+		{"shelf:write shelf:read", 200, "upload, change, and delete Sites"},
+		{"shelf:write", 400, ""}, // the MCP needs read for each request
+		{"shelf:read shelf:read", 400, ""},
+		{"shelf:read shelf:admin", 400, ""},
+		{"", 400, ""},
+	} {
+		q := authorizationQuery()
+		q.Set("scope", tc.scope)
+		r := httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+q.Encode(), nil)
+		r.AddCookie(c)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.text) {
+			t.Errorf("scope %q: %d %s", tc.scope, w.Code, w.Body)
+		}
+	}
+}

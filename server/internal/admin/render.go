@@ -22,7 +22,8 @@ func loadPages() map[string]*template.Template {
 		"site": func(page map[string]any, site sites.Site) map[string]any {
 			return map[string]any{"Site": site, "FilesURL": page["FilesURL"], "CSRF": page["Session"].(auth.Session).CSRF}
 		},
-		"endsIn": endsIn,
+		"endsIn":   endsIn,
+		"canWrite": canWrite,
 	}
 	pages := map[string]*template.Template{}
 	for _, name := range []string{"login.html", "thanks.html", "sites.html", "cli.html", "oauth.html"} {
