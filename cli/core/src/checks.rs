@@ -42,6 +42,11 @@ pub const DEFAULT_LIMITS: Limits = Limits {
 /// from zip files made on macOS.
 const SKIP: [&str; 2] = ["node_modules", "__MACOSX"];
 
+/// If an upload leaves out a file or folder with this name (one part, no "/").
+pub fn is_skipped(name: &str) -> bool {
+    name.starts_with('.') || SKIP.contains(&name)
+}
+
 #[derive(Debug)]
 pub struct Upload {
     pub kind: Kind,
@@ -159,7 +164,7 @@ fn walk(dir: &Path, prefix: &str, limits: &Limits, up: &mut Upload) -> Result<()
             .file_type()
             .with_context(|| format!("Cannot read {}", entry.path().display()))?;
 
-        if name.starts_with('.') || SKIP.contains(&name) || !(ft.is_file() || ft.is_dir()) {
+        if is_skipped(name) || !(ft.is_file() || ft.is_dir()) {
             up.skipped.push(if ft.is_dir() { rel + "/" } else { rel });
         } else if ft.is_dir() {
             walk(&entry.path(), &format!("{rel}/"), limits, up)?;
