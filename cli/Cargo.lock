@@ -2379,20 +2379,34 @@ dependencies = [
  "dotenvy",
  "flate2",
  "gethostname",
- "html5gum",
  "keyring",
  "open",
- "regex",
  "reqwest",
  "rmcp",
  "serde",
  "serde_json",
+ "shelf-core",
  "tar",
  "tempfile",
  "tokio",
  "tower",
  "tower-http",
  "trycmd",
+]
+
+[[package]]
+name = "shelf-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "html5gum",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
 ]
 
 [[package]]

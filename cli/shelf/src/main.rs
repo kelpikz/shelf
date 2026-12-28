@@ -1,16 +1,10 @@
-mod checks;
-mod client;
 mod config;
 mod keystore;
-mod links;
 mod login;
 mod manage;
 mod mcp;
-mod pack;
-mod secrets;
 mod ui;
 mod upload;
-mod util;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -22,6 +16,7 @@ use anstream::println;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use reqwest::Url;
+use shelf_core::{checks, client, pack, util};
 
 use client::{Client, SiteChange, Visibility};
 use config::Source;

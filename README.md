@@ -46,7 +46,7 @@ See [mcp/README.md](mcp/README.md) for the local test. Site tools are not part o
 Download `shelf` for Windows, macOS, or Linux from the [latest release](https://github.com/kelpikz/shelf/releases/latest), and put it on your `PATH`. Or build it with the current stable Rust toolchain:
 
 ```sh
-cargo install --path cli
+cargo install --path cli/shelf
 ```
 
 ### Log in
@@ -161,7 +161,8 @@ flowchart LR
 | Path | What it is |
 |---|---|
 | `server/` | The Go server: login, Admin page, API, Sites, and serving. |
-| `cli/` | The Rust CLI. The command is `shelf`. |
+| `cli/shelf/` | The Rust CLI. The command is `shelf`. |
+| `cli/core/` | The Rust library with the Upload checks, the packer, and the API client. |
 | `deploy/` | How to run the server with Docker. |
 | `Dockerfile`, `compose.yaml` | The image and the container settings. |
 | `CONTEXT.md` | The glossary. |
