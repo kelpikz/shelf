@@ -10,12 +10,13 @@ mod pack;
 mod secrets;
 mod ui;
 mod upload;
+mod util;
 
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anstream::println;
 use anyhow::{Context, Result, bail};
@@ -25,6 +26,7 @@ use reqwest::Url;
 use client::{Client, SiteChange, Visibility};
 use config::Source;
 use ui::{BOLD, CODE, LINK};
+use util::{now, size};
 
 const DEFAULT_SERVER: &str = "https://files-admin.ajitha.fyi";
 
@@ -457,19 +459,6 @@ fn server_limits(server: &str) -> checks::Limits {
     })
 }
 
-/// "512 bytes", "12 KB", "3.4 MB".
-fn size(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = 1024 * KB;
-    if bytes < KB {
-        format!("{bytes} bytes")
-    } else if bytes < MB {
-        format!("{} KB", bytes.div_ceil(KB))
-    } else {
-        format!("{:.1} MB", bytes as f64 / MB as f64)
-    }
-}
-
 /// SHELF_KEY, or the saved key.
 fn current_key(server: &str) -> Result<Option<String>> {
     match env_key() {
@@ -497,12 +486,6 @@ fn ends_in(secs_left: i64) -> String {
         1 => "The key ends in 1 day.".into(),
         days => format!("The key ends in {days} days."),
     }
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
 }
 
 #[cfg(test)]

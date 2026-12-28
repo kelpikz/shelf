@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use crate::util::size;
 use crate::{links, secrets};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +109,7 @@ pub fn check(path: &Path, limits: &Limits, allow_secrets: bool) -> Result<Upload
     }
     if up.bytes > limits.bytes {
         up.errors
-            .push(format!("More than {} of files.", crate::size(limits.bytes)));
+            .push(format!("More than {} of files.", size(limits.bytes)));
     }
     // Only within the limits. Each file is read once: the checks and the pack
     // use the same bytes, so a later change on the disk is not sent unchecked.

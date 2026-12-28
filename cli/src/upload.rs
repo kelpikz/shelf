@@ -6,7 +6,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::client::{Client, SiteKind, Visibility};
-use crate::{checks, current_key, pack, report, size, ui};
+use crate::util::size;
+use crate::{checks, current_key, pack, report, ui};
 
 /// Gives true when the Site was uploaded, false when the Owner cancelled.
 pub fn run(

@@ -7,7 +7,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use tempfile::TempDir;
@@ -615,4 +615,90 @@ fn check_uses_the_server_limits_or_the_defaults() {
         "{}",
         output(&result)
     );
+}
+
+fn key_info() -> Option<String> {
+    let in_30_days = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 30 * 86_400;
+    reply(
+        200,
+        &json!({"device_name": "Laptop", "expires_at": in_30_days}).to_string(),
+    )
+}
+
+#[test]
+fn status_shows_the_device_and_the_end_of_the_key() {
+    let server = Server::new(vec![key_info()]);
+    let result = server.command().arg("status").output().unwrap();
+    assert!(result.status.success(), "{}", output(&result));
+    assert_eq!(
+        output(&result),
+        format!(
+            "✓ Logged in to {} as Laptop\n  The key ends in 30 days.\n  With SHELF_KEY.\n",
+            server.url
+        )
+    );
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests[0].line, "GET /api/v1/cli/key HTTP/1.1\r\n");
+    assert!(
+        requests[0]
+            .headers
+            .contains("authorization: bearer shelf_test_key\r\n")
+    );
+    assert!(requests[0].headers.contains(concat!(
+        "user-agent: shelf-cli/",
+        env!("CARGO_PKG_VERSION"),
+        "\r\n"
+    )));
+}
+
+#[test]
+fn status_with_a_cancelled_key_says_not_logged_in() {
+    let server = Server::new(vec![reply(
+        401,
+        r#"{"error":{"code":"unauthorized","message":"No."}}"#,
+    )]);
+    let result = server.command().arg("status").output().unwrap();
+    assert!(result.status.success(), "{}", output(&result));
+    assert_eq!(
+        output(&result),
+        format!(
+            "✗ Not logged in to {}\n  The key was cancelled, or it ended.\n  Run: shelf login\n",
+            server.url
+        )
+    );
+}
+
+#[test]
+fn logout_cancels_the_key_on_the_server() {
+    let server = Server::new(vec![reply(200, "{}")]);
+    let result = server.command().arg("logout").output().unwrap();
+    assert!(result.status.success(), "{}", output(&result));
+    assert_eq!(
+        output(&result),
+        format!(
+            "✓ Logged out of {}\n! Remove SHELF_KEY from your environment.\n",
+            server.url
+        )
+    );
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests[0].line, "POST /api/v1/cli/logout HTTP/1.1\r\n");
+}
+
+#[test]
+fn set_name_sends_the_device_name() {
+    let server = Server::new(vec![key_info()]);
+    let result = server
+        .command()
+        .args(["set", "--name", "Laptop"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", output(&result));
+    assert_eq!(output(&result), "✓ The device name is now Laptop\n");
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests[0].line, "PATCH /api/v1/cli/key HTTP/1.1\r\n");
+    assert_eq!(requests[0].body, br#"{"device_name":"Laptop"}"#);
 }

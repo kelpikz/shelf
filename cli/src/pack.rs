@@ -7,6 +7,7 @@ use flate2::write::GzEncoder;
 use tar::{Builder, EntryType, Header};
 
 use crate::checks::Upload;
+use crate::util::size;
 
 /// Packs the bytes that the checks read, not the files on the disk. Only for
 /// an upload with no errors. max is the server's limit for the .tar.gz.
@@ -15,7 +16,7 @@ pub fn pack(up: &Upload, max: u64) -> Result<Vec<u8>> {
     let too_large = || {
         format!(
             "The upload is more than {} after compression.",
-            crate::size(max as u64)
+            size(max as u64)
         )
     };
     let mut tar = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));

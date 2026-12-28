@@ -1,0 +1,18 @@
+```
+$ shelf config get --server
+http://127.0.0.1:9
+
+$ shelf config set --server http://files-admin.example.com
+? 1
+error: The server must start with https://. Only localhost can use http://.
+
+$ shelf config unset
+? 2
+error: the following required arguments were not provided:
+  --server
+
+Usage: shelf[EXE] config unset --server
+
+For more information, try '--help'.
+
+```
