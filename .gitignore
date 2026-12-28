@@ -15,4 +15,4 @@ server/data/
 cli/target/
 
 # The key of a local shelf-mcp
-.shelf-mcp-key.json
+.shelf-mcp-key.json*
