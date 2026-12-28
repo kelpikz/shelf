@@ -14,8 +14,6 @@ use serde_json::{Value, json};
 use shelf_core::client::{Client, LoginStart, Poll, SavedKey, is_unauthorized};
 
 const DEVICE_NAME: &str = "Shelf MCP";
-/// The server drops a login after 10 minutes. Start a new one a little earlier.
-const LOGIN_TTL: Duration = Duration::from_secs(9 * 60);
 /// How long one shelf_login_finish call waits for the approval.
 const FINISH_WAIT: Duration = Duration::from_secs(20);
 
@@ -23,7 +21,7 @@ pub(super) struct Shelf {
     server: String,
     key_file: PathBuf,
     env_key: Option<String>,
-    pending: Mutex<Option<(LoginStart, Instant)>>,
+    pending: Mutex<Option<LoginStart>>,
 }
 
 /// The key belongs to one server. It is never sent to a different one.
@@ -47,6 +45,7 @@ impl Shelf {
     /// Call after Settings::load, which reads .env.
     pub fn load(server: String) -> Self {
         let key_file = std::env::var_os("SHELF_MCP_KEY_FILE")
+            .filter(|f| !f.is_empty())
             .map_or_else(|| ".shelf-mcp-key.json".into(), PathBuf::from);
         let env_key = std::env::var("SHELF_KEY").ok().filter(|k| !k.is_empty());
         Self::new(server, key_file, env_key)
@@ -101,14 +100,23 @@ impl Shelf {
                 "SHELF_KEY is set on the MCP server. Remove it there before you use shelf_login."
             );
         }
+        let client = self.client()?;
         let mut pending = self.pending();
-        if pending
-            .as_ref()
-            .is_none_or(|(_, started)| started.elapsed() > LOGIN_TTL)
-        {
-            *pending = Some((self.client()?.start_login(DEVICE_NAME)?, Instant::now()));
+        // An open login keeps its code, so that a repeated call does not break it.
+        if let Some(start) = pending.as_ref() {
+            match client.poll(&start.device_code)? {
+                Poll::Approved(key) => {
+                    *pending = None;
+                    return self.store(&client, &key);
+                }
+                Poll::Denied | Poll::Expired => *pending = None,
+                Poll::SlowDown | Poll::Wait => {}
+            }
         }
-        let (start, _) = pending.as_ref().expect("set above");
+        let start = match pending.as_ref() {
+            Some(start) => start,
+            None => pending.insert(client.start_login(DEVICE_NAME)?),
+        };
         Ok(json!({
             "status": "waiting_for_owner",
             "verification_uri": start.verification_uri,
@@ -120,7 +128,7 @@ impl Shelf {
     pub fn login_finish(&self) -> Result<Value> {
         // Hold the lock: the server gives the key only once.
         let mut pending = self.pending();
-        let Some((start, _)) = pending.as_ref() else {
+        let Some(start) = pending.as_ref() else {
             bail!("No login is open. Call shelf_login first.");
         };
         let client = self.client()?;
@@ -149,9 +157,13 @@ impl Shelf {
             sleep(pause);
         };
         *pending = None;
+        self.store(&client, &key)
+    }
 
+    /// Saves a new key and cancels the one that it replaces.
+    fn store(&self, client: &Client, key: &SavedKey) -> Result<Value> {
         let old = self.saved().ok().flatten();
-        if let Err(e) = self.save(&key) {
+        if let Err(e) = self.save(key) {
             // The CLI shows the key in this case. Here the AI app would see it, so cancel it.
             let _ = client.logout(&key.key);
             return Err(e.context("Could not save the key. The new key is cancelled."));
@@ -168,7 +180,9 @@ impl Shelf {
     }
 
     pub fn logout(&self) -> Result<Value> {
-        *self.pending() = None;
+        // Hold the lock: a login cannot save a new key during the logout.
+        let mut pending = self.pending();
+        *pending = None;
         let Some(key) = self.key()? else {
             return Ok(json!({"logged_in": false, "message": "The MCP was not logged in."}));
         };
@@ -184,11 +198,11 @@ impl Shelf {
                 "message": "The key is cancelled. Remove SHELF_KEY from the MCP server.",
             }));
         }
-        fs::remove_file(&self.key_file).context("The key is cancelled, but its file remains.")?;
+        remove(&self.key_file).context("The key is cancelled, but its file remains.")?;
         Ok(json!({"logged_in": false, "message": "The key is cancelled."}))
     }
 
-    fn pending(&self) -> MutexGuard<'_, Option<(LoginStart, Instant)>> {
+    fn pending(&self) -> MutexGuard<'_, Option<LoginStart>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -211,19 +225,20 @@ impl Shelf {
             "expires_at": key.expires_at,
         }))?;
         // Write next to it, then rename: a crash leaves the old file or the new one.
-        let new = self.key_file.with_extension("new");
-        write_private(&new, &text)?;
-        fs::rename(&new, &self.key_file)?;
-        Ok(())
+        let mut new = self.key_file.clone().into_os_string();
+        new.push(".new");
+        let new = PathBuf::from(new);
+        let saved = write_private(&new, &text).and_then(|()| fs::rename(&new, &self.key_file));
+        if saved.is_err() {
+            let _ = remove(&new);
+        }
+        Ok(saved?)
     }
 }
 
 /// Only the user of the MCP process can read the file (on Unix).
 fn write_private(path: &Path, text: &[u8]) -> std::io::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
+    remove(path)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -231,4 +246,63 @@ fn write_private(path: &Path, text: &[u8]) -> std::io::Result<()> {
     let mut file = options.open(path)?;
     file.write_all(text)?;
     file.sync_all()
+}
+
+/// No error if the file does not exist.
+fn remove(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SERVER: &str = "https://shelf.example";
+
+    fn shelf(file: &str, env_key: Option<&str>) -> (tempfile::TempDir, Shelf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.json");
+        fs::write(&path, file).unwrap();
+        (
+            dir,
+            Shelf::new(SERVER.into(), path, env_key.map(Into::into)),
+        )
+    }
+
+    #[test]
+    fn a_saved_key_is_only_for_its_server() {
+        let (_dir, mut shelf) = shelf("", None);
+        let key = SavedKey {
+            key: "secret".into(),
+            device_name: "d".into(),
+            expires_at: 1,
+        };
+        shelf.save(&key).unwrap();
+        assert_eq!(shelf.key().unwrap().as_deref(), Some("secret"));
+        shelf.server = "https://other.example".into();
+        assert_eq!(shelf.key().unwrap(), None);
+    }
+
+    #[test]
+    fn a_broken_key_file_is_not_quoted() {
+        let (_dir, shelf) = shelf("{\"server\": \"s\", \"key\": secret}", None);
+        let error = format!("{:#}", shelf.key().unwrap_err());
+        assert!(error.contains("not valid") && !error.contains("secret"));
+    }
+
+    #[test]
+    fn shelf_key_comes_first_and_stops_a_login() {
+        let (_dir, shelf) = shelf("", Some("from-env"));
+        assert_eq!(shelf.key().unwrap().as_deref(), Some("from-env"));
+        assert!(
+            shelf
+                .login()
+                .unwrap_err()
+                .to_string()
+                .contains("SHELF_KEY is set")
+        );
+    }
 }

@@ -232,6 +232,26 @@ func TestRustMCPLogin(t *testing.T) {
 	}
 	m.refused(t, token, "shelf_login_finish", nil, "denied")
 
+	// shelf_login checks an open login: the same code while it waits, a new
+	// code after a denial, and the key after an approval.
+	start = m.ok(t, token, "shelf_login", nil)
+	if again := m.ok(t, token, "shelf_login", nil); again["user_code"] != start["user_code"] {
+		t.Fatalf("a second shelf_login changed the code: %v", again)
+	}
+	if err := m.cli.Deny(ctx, start["user_code"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	next := m.ok(t, token, "shelf_login", nil)
+	if next["user_code"] == start["user_code"] {
+		t.Fatal("shelf_login gave a denied code again")
+	}
+	if err := m.cli.Approve(ctx, next["user_code"].(string), ""); err != nil {
+		t.Fatal(err)
+	}
+	if done := m.ok(t, token, "shelf_login", nil); done["status"] != "logged_in" {
+		t.Fatalf("shelf_login after the approval: %v", done)
+	}
+
 	m.shelfLogin(t, token)
 	m.shelfLogin(t, token) // replaces the first key
 	keys, err := m.cli.Keys(ctx)
@@ -278,7 +298,7 @@ func TestRustMCPLogin(t *testing.T) {
 func TestRustMCPManagesSites(t *testing.T) {
 	m := newMCP(t)
 	ctx := context.Background()
-	token := m.connect(t, "shelf:read shelf:write")
+	token := m.connect(t, "shelf:write shelf:read") // the order does not matter
 	m.shelfLogin(t, token)
 	m.publish(t, "draft", map[string]string{"index.html": "draft"})
 	get := func() sites.Site {
