@@ -3,10 +3,10 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -60,7 +60,7 @@ struct FileArg {
 #[serde(deny_unknown_fields)]
 pub(super) struct CheckArgs {
     kind: Kind,
-    /// All the files of the Site.
+    /// All the files of the Site. Do not send dotfiles or node_modules.
     files: Vec<FileArg>,
     /// Show found secrets as warnings, not errors. Ask the Owner first.
     #[serde(default)]
@@ -73,7 +73,7 @@ pub(super) struct UploadArgs {
     /// The Site path, for example "notes".
     path: String,
     kind: Kind,
-    /// All the files of the Site. An upload replaces the whole Site.
+    /// All the files of the Site. An upload replaces the whole Site. Do not send dotfiles or node_modules.
     files: Vec<FileArg>,
     /// Replace the Site that is at this path now. Ask the Owner first.
     #[serde(default)]
@@ -236,7 +236,10 @@ fn write(dir: &TempDir, file: &FileArg) -> Result<()> {
     let path: PathBuf = dir.path().join(name);
     fs::create_dir_all(path.parent().expect("a file in the temp folder"))
         .and_then(|()| File::create_new(&path)?.write_all(bytes))
-        .with_context(|| format!("Cannot use the file {name}. Is the name in the list two times?"))
+        .map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => anyhow!("The file {name} is in the list two times."),
+            _ => anyhow!("Cannot write the file {name} on the MCP server: {e}"),
+        })
 }
 
 #[cfg(test)]

@@ -34,6 +34,7 @@ No tool returns the key.
 ### Uploads
 
 - The app sends the contents of the files. The MCP cannot read files on your computer.
+- Files that are not uploaded, for example in `node_modules`, still count toward the file limit if the app sends them. The CLI does not count them.
 - The CLI's Upload checks run on the files. Errors stop the upload. For warnings, the app must set `accept_warnings`.
 - To replace a Site, the app must set `replace`. To delete a Site, it must send the path two times.
 - One request can have 16 MiB, which is approximately 12 MiB of images or other binary files. For larger Sites, use the CLI.

@@ -218,8 +218,9 @@ impl Shelf {
             result => result.context("Cannot read the key file of the MCP.")?,
         };
         // Do not add the parse error: it can quote the file.
-        let file: KeyFile = serde_json::from_slice(&bytes)
-            .map_err(|_| anyhow!("The key file of the MCP is not valid. Delete it."))?;
+        let file: KeyFile = serde_json::from_slice(&bytes).map_err(|_| {
+            anyhow!("The key file of the MCP is not valid. Call shelf_login to replace it.")
+        })?;
         Ok((file.server == self.server).then_some(file.key))
     }
 

@@ -60,6 +60,7 @@ services:
     tmpfs:
       - /tmp:size=64m,mode=1777 # the files of an upload, during the checks
     mem_limit: 256m
+    stop_grace_period: 200s # an open upload can finish; an idle MCP stops at once
     read_only: true
     cap_drop:
       - ALL
