@@ -162,21 +162,27 @@ This part is optional. The MCP is a second container. It lets an AI app upload a
    ```
 
 5. The login addresses are open to the internet. Limit their request rate on the **admin** host.
-   Put the first line in the `http` block, and the `location` in the `server` block of `files-admin.ajitha.fyi`:
+   Put the first line in the `http` block, and the two `location` blocks in the `server` block of `files-admin.ajitha.fyi`:
 
    ```nginx
-   limit_req_zone $binary_remote_addr zone=shelf_oauth:1m rate=10r/s;
+   limit_req_zone $binary_remote_addr zone=shelf_oauth:1m rate=5r/s;
 
    location /oauth/ {
-       limit_req zone=shelf_oauth burst=40 nodelay;
+       limit_req zone=shelf_oauth burst=20 nodelay;
+       proxy_pass http://127.0.0.1:8080;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+   }
+
+   # The MCP checks each request here. No limit_req.
+   location = /oauth/session {
        proxy_pass http://127.0.0.1:8080;
        proxy_set_header Host $host;
        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
    }
    ```
 
-   The MCP asks Shelf to check each request at `/oauth/session`. All these checks come from one address, the droplet.
-   Keep this rate higher than the rate on the MCP host. If not, one stranger who sends bad tokens to the MCP can block your AI apps.
+   All the checks at `/oauth/session` come from one address, the droplet. With a limit there, strangers who send bad tokens to the MCP can block your AI apps.
 
 ### Start and check it
 
