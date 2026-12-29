@@ -58,7 +58,7 @@ http://localhost:8080/auth/github/callback
 Use `ADMIN_URL=http://localhost:8080` and `FILES_URL=http://files.localhost:8080` for the local Shelf server.
 The GitHub callback and the MCP client's callback are different addresses.
 
-The server adds the OAuth tables through migration `0003_oauth` on its next start.
+The server adds the OAuth tables through migrations `0003_oauth` and `0004_oauth_clients` on its next start.
 If the database already exists, the server first makes a backup in `DATA_DIR/backups/`.
 The file name starts with `auto-`.
 If the backup fails, startup stops before the migration.
@@ -82,7 +82,8 @@ go run .
 ```
 
 The OAuth routes stay disabled when `MCP_RESOURCE_URL` is unset.
-`MCP_REDIRECT_URIS` is a comma-separated list of exact callback URLs. Wildcards, queries, and fragments are refused.
+`MCP_REDIRECT_URIS` is optional. It is only for apps that use the client ID in `MCP_CLIENT_ID` and do not register themselves.
+It is a comma-separated list of exact callback URLs. Wildcards, queries, and fragments are refused. Only the port of a `localhost` or `127.0.0.1` address can be different.
 
 ## Start the MCP in terminal 2
 
@@ -166,10 +167,11 @@ Reference: [Inspector CLI OAuth options](https://github.com/modelcontextprotocol
 
 1. The Rust MCP publishes protected-resource metadata at `/.well-known/oauth-protected-resource/mcp`.
 2. Shelf publishes OAuth server metadata at `/.well-known/oauth-authorization-server` on the admin host.
-3. The client sends an authorization request with its registered ID, exact callback URL, MCP resource URL, and an S256 PKCE challenge.
-4. Shelf uses the existing GitHub login and Owner check, then shows an explicit approval page.
-5. The client exchanges a one-use code and its PKCE verifier for an access token and refresh token.
-6. The MCP checks the opaque access token with Shelf's `/oauth/session` endpoint on every protected request. It checks the issuer, Owner ID, audience, scope, and expiry of the result.
+3. The client registers itself at `/oauth/register` with its name and callback URLs (OAuth Dynamic Client Registration). It gets a client ID, but no access.
+4. The client sends an authorization request with its client ID, callback URL, MCP resource URL, and an S256 PKCE challenge.
+5. Shelf uses the existing GitHub login and Owner check, then shows an explicit approval page.
+6. The client exchanges a one-use code and its PKCE verifier for an access token and refresh token.
+7. The MCP checks the opaque access token with Shelf's `/oauth/session` endpoint on every protected request. It checks the issuer, Owner ID, audience, scope, and expiry of the result.
 
 Codes last one minute. Pending login requests last ten minutes.
 Access tokens last up to 15 minutes. A grant lasts 30 days from the first exchange.
@@ -182,8 +184,15 @@ The Rust process sends access tokens only to the configured Shelf issuer, over H
 It does not follow redirects or cache accepted tokens. If Shelf cannot check a token, the MCP refuses the request.
 `/oauth/session` accepts only the token in the Authorization header. Browser cookies and CLI keys do not grant MCP access.
 
-The authorization server supports preconfigured public clients with PKCE. It does not provide dynamic client registration.
-For ChatGPT or Claude, configure the client ID and exact callback URLs in advance.
+### Apps that register themselves
+
+- Any app can register. Only your approval gives access, and each new connection needs a new approval.
+- An app chooses its own name, so the name can be false. The approval page shows the host that gets the access. Read it before you approve.
+- A callback must use HTTPS, or HTTP on `localhost` or `127.0.0.1`. For these two, the port can change, because desktop apps take a new port for each login.
+- Shelf refuses callbacks with a different scheme, for example `cursor://`.
+- Shelf deletes an app that you do not approve in one day. It keeps a maximum of 1000 of these apps, and removes the oldest first.
+
+All clients are public: they have no secret, and must use PKCE.
 The local test does not establish that a scheduled ChatGPT task can write without approval.
 ChatGPT cannot reach a loopback endpoint on your computer. A remote test needs HTTPS hosting or an MCP tunnel.
 

@@ -96,6 +96,9 @@ func (o *OAuth) Approve(ctx context.Context, id string) (string, OAuthRequest, e
 	if err != nil {
 		return "", r, err
 	}
+	if _, err = tx.ExecContext(ctx, "UPDATE oauth_clients SET approved=1 WHERE id=?", r.ClientID); err != nil {
+		return "", r, err
+	}
 	return code, r, tx.Commit()
 }
 

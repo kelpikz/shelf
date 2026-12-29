@@ -2,16 +2,21 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
 type OAuthConnection struct {
-	ID, ClientID, Scope string
-	ExpiresAt           time.Time
+	ID, Scope string
+	Client    OAuthClient
+	ExpiresAt time.Time
 }
 
+// Connections names the app from the settings by its client ID.
 func (o *OAuth) Connections(ctx context.Context) ([]OAuthConnection, error) {
-	rows, err := o.db.QueryContext(ctx, `SELECT id,client_id,scope,expires_at FROM oauth_grants WHERE revoked=0 AND expires_at>? ORDER BY expires_at DESC LIMIT 100`, o.Now().Unix())
+	rows, err := o.db.QueryContext(ctx, `SELECT g.id,g.client_id,coalesce(c.name,g.client_id),coalesce(c.redirect_uris,'[]'),g.scope,g.expires_at
+		FROM oauth_grants g LEFT JOIN oauth_clients c ON c.id=g.client_id
+		WHERE g.revoked=0 AND g.expires_at>? ORDER BY g.expires_at DESC LIMIT 100`, o.Now().Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -19,8 +24,12 @@ func (o *OAuth) Connections(ctx context.Context) ([]OAuthConnection, error) {
 	var result []OAuthConnection
 	for rows.Next() {
 		var c OAuthConnection
+		var uris string
 		var expires int64
-		if err := rows.Scan(&c.ID, &c.ClientID, &c.Scope, &expires); err != nil {
+		if err := rows.Scan(&c.ID, &c.Client.ID, &c.Client.Name, &uris, &c.Scope, &expires); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(uris), &c.Client.RedirectURIs); err != nil {
 			return nil, err
 		}
 		c.ExpiresAt = time.Unix(expires, 0)
