@@ -38,14 +38,25 @@ func oauthAppAs(t *testing.T, identity auth.Identity) (http.Handler, *http.Cooki
 	a := New(owner, 1, adminURL, filesURL, &fakeGitHub{id: identity}, sessions, auth.NewCLI(db), sites.New(db, dir))
 	a.OAuth = auth.NewOAuth(db)
 	a.MCPResource = "http://localhost:8081/mcp"
-	a.MCPClientID = "shelf-mcp"
-	a.MCPRedirectURIs = []string{"http://localhost:8091/callback"}
 	return a.Handler(), &http.Cookie{Name: sessionCookie, Value: token}, sess.CSRF
 }
 
-func authorizationQuery() url.Values {
+// localClient registers an app with the callback of authorizationQuery.
+func localClient(t *testing.T, h http.Handler) string {
+	t.Helper()
+	var app struct {
+		ID string `json:"client_id"`
+	}
+	resp := register(h, `{"client_name":"Local app","redirect_uris":["http://localhost:8091/callback"]}`)
+	if err := json.NewDecoder(resp.Body).Decode(&app); err != nil || app.ID == "" {
+		t.Fatalf("register: %d %v", resp.StatusCode, err)
+	}
+	return app.ID
+}
+
+func authorizationQuery(client string) url.Values {
 	sum := sha256.Sum256([]byte(strings.Repeat("v", 43)))
-	return url.Values{"response_type": {"code"}, "client_id": {"shelf-mcp"}, "redirect_uri": {"http://localhost:8091/callback"}, "resource": {"http://localhost:8081/mcp"}, "scope": {"shelf:read"}, "state": {"test-state"}, "code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}}
+	return url.Values{"response_type": {"code"}, "client_id": {client}, "redirect_uri": {"http://localhost:8091/callback"}, "resource": {"http://localhost:8081/mcp"}, "scope": {"shelf:read"}, "state": {"test-state"}, "code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}}
 }
 
 func formRequest(path string, values url.Values) *http.Request {
@@ -56,20 +67,21 @@ func formRequest(path string, values url.Values) *http.Request {
 
 func TestOAuthRequiresOwnerApprovalAndRejectsUnsafeRequests(t *testing.T) {
 	h, c, csrf := oauthApp(t)
+	client := localClient(t, h)
 	for _, field := range []string{"redirect_uri", "client_id", "resource", "code_challenge_method", "scope"} {
-		q := authorizationQuery()
+		q := authorizationQuery(client)
 		q.Set(field, "https://evil.example")
 		resp := do(h, httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+q.Encode(), nil))
 		if resp.StatusCode != 400 || resp.Header.Get("Location") != "" {
 			t.Fatalf("%s: status %d location %q", field, resp.StatusCode, resp.Header.Get("Location"))
 		}
 	}
-	q := authorizationQuery()
+	q := authorizationQuery(client)
 	q.Add("redirect_uri", "https://evil.example")
 	if resp := do(h, httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+q.Encode(), nil)); resp.StatusCode != 400 {
 		t.Fatal("duplicate parameter accepted")
 	}
-	resp := do(h, httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+authorizationQuery().Encode(), nil))
+	resp := do(h, httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+authorizationQuery(client).Encode(), nil))
 	if resp.StatusCode != 303 || resp.Header.Get("Location") != "/login" {
 		t.Fatalf("no Owner: %d %s", resp.StatusCode, resp.Header.Get("Location"))
 	}
@@ -109,7 +121,7 @@ func TestOAuthRequiresOwnerApprovalAndRejectsUnsafeRequests(t *testing.T) {
 	if resp.StatusCode != 303 || redirect.Query().Get("code") == "" || redirect.Query().Get("state") != "test-state" {
 		t.Fatalf("approval: %d %s", resp.StatusCode, resp.Header.Get("Location"))
 	}
-	values = url.Values{"grant_type": {"authorization_code"}, "client_id": {"shelf-mcp"}, "code": {redirect.Query().Get("code")}, "redirect_uri": {"http://localhost:8091/callback"}, "resource": {"http://localhost:8081/mcp"}, "code_verifier": {strings.Repeat("v", 43)}}
+	values = url.Values{"grant_type": {"authorization_code"}, "client_id": {client}, "code": {redirect.Query().Get("code")}, "redirect_uri": {"http://localhost:8091/callback"}, "resource": {"http://localhost:8081/mcp"}, "code_verifier": {strings.Repeat("v", 43)}}
 	resp = do(h, formRequest("/oauth/token", values))
 	var tokens auth.OAuthTokens
 	if err := json.NewDecoder(resp.Body).Decode(&tokens); err != nil {
@@ -155,7 +167,8 @@ func TestOAuthRequiresOwnerApprovalAndRejectsUnsafeRequests(t *testing.T) {
 
 func TestOAuthClientRevokeEndsConnection(t *testing.T) {
 	h, c, csrf := oauthApp(t)
-	r := httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+authorizationQuery().Encode(), nil)
+	client := localClient(t, h)
+	r := httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+authorizationQuery(client).Encode(), nil)
 	r.AddCookie(c)
 	body, _ := io.ReadAll(do(h, r).Body)
 	match := regexp.MustCompile(`name="request" value="([^"]+)"`).FindSubmatch(body)
@@ -166,7 +179,7 @@ func TestOAuthClientRevokeEndsConnection(t *testing.T) {
 	approve.Header.Set("Origin", adminURL)
 	approve.AddCookie(c)
 	redirect, _ := url.Parse(do(h, approve).Header.Get("Location"))
-	resp := do(h, formRequest("/oauth/token", url.Values{"grant_type": {"authorization_code"}, "client_id": {"shelf-mcp"}, "code": {redirect.Query().Get("code")}, "redirect_uri": {"http://localhost:8091/callback"}, "resource": {"http://localhost:8081/mcp"}, "code_verifier": {strings.Repeat("v", 43)}}))
+	resp := do(h, formRequest("/oauth/token", url.Values{"grant_type": {"authorization_code"}, "client_id": {client}, "code": {redirect.Query().Get("code")}, "redirect_uri": {"http://localhost:8091/callback"}, "resource": {"http://localhost:8081/mcp"}, "code_verifier": {strings.Repeat("v", 43)}}))
 	var tokens auth.OAuthTokens
 	if err := json.NewDecoder(resp.Body).Decode(&tokens); err != nil {
 		t.Fatal(err)
@@ -176,7 +189,7 @@ func TestOAuthClientRevokeEndsConnection(t *testing.T) {
 	if resp := do(h, check); resp.StatusCode != 200 {
 		t.Fatalf("token before revoke: %d", resp.StatusCode)
 	}
-	if resp := do(h, formRequest("/oauth/revoke", url.Values{"client_id": {"shelf-mcp"}, "token": {tokens.RefreshToken}})); resp.StatusCode != 200 {
+	if resp := do(h, formRequest("/oauth/revoke", url.Values{"client_id": {client}, "token": {tokens.RefreshToken}})); resp.StatusCode != 200 {
 		t.Fatalf("revoke: %d", resp.StatusCode)
 	}
 	if resp := do(h, check); resp.StatusCode != 401 {
@@ -205,7 +218,7 @@ func TestOAuthDiscoveryAndAccessIsolation(t *testing.T) {
 
 func TestOAuthConsentKeepsBrowserFormOriginAndRejectsUntrustedPosts(t *testing.T) {
 	h, c, csrf := oauthApp(t)
-	q := authorizationQuery()
+	q := authorizationQuery(localClient(t, h))
 	q.Del("state")
 	r := httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+q.Encode(), nil)
 	r.AddCookie(c)
@@ -271,7 +284,7 @@ func TestOAuthGitHubLoginResumesApprovalOnlyForOwner(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h, _, _ := oauthAppAs(t, test.identity)
-			pending := do(h, httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+authorizationQuery().Encode(), nil))
+			pending := do(h, httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+authorizationQuery(localClient(t, h)).Encode(), nil))
 			next := cookie(pending, oauthNextCookie)
 			if next == nil {
 				t.Fatal("continuation missing")
@@ -310,7 +323,7 @@ func TestOAuthGitHubLoginResumesApprovalOnlyForOwner(t *testing.T) {
 
 func TestOAuthVisitorsCannotFillPendingRequests(t *testing.T) {
 	h, c, _ := oauthApp(t)
-	path := adminURL + "/oauth/authorize?" + authorizationQuery().Encode()
+	path := adminURL + "/oauth/authorize?" + authorizationQuery(localClient(t, h)).Encode()
 	for range 101 { // one more than the limit in OAuth.Start
 		if resp := do(h, httptest.NewRequest("GET", path, nil)); resp.StatusCode != 303 {
 			t.Fatalf("visitor: %d", resp.StatusCode)
@@ -325,6 +338,7 @@ func TestOAuthVisitorsCannotFillPendingRequests(t *testing.T) {
 
 func TestOAuthConsentSaysWhatTheScopeAllows(t *testing.T) {
 	h, c, _ := oauthApp(t)
+	client := localClient(t, h)
 	for _, tc := range []struct {
 		scope string
 		code  int
@@ -338,7 +352,7 @@ func TestOAuthConsentSaysWhatTheScopeAllows(t *testing.T) {
 		{"shelf:read shelf:admin", 400, ""},
 		{"", 400, ""},
 	} {
-		q := authorizationQuery()
+		q := authorizationQuery(client)
 		q.Set("scope", tc.scope)
 		r := httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+q.Encode(), nil)
 		r.AddCookie(c)

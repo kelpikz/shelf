@@ -66,12 +66,10 @@ This local backup does not replace an off-server backup.
 
 ## Start Shelf in terminal 1
 
-Add these lines to `server/.env` one time:
+Add this line to `server/.env` one time:
 
 ```bash
 MCP_RESOURCE_URL=http://localhost:8081/mcp
-MCP_CLIENT_ID=shelf-mcp
-MCP_REDIRECT_URIS=http://127.0.0.1:6276/oauth/callback
 ```
 
 Then, from the repo root:
@@ -82,8 +80,6 @@ go run .
 ```
 
 The OAuth routes stay disabled when `MCP_RESOURCE_URL` is unset.
-`MCP_REDIRECT_URIS` is optional. It is only for apps that use the client ID in `MCP_CLIENT_ID` and do not register themselves.
-It is a comma-separated list of exact callback URLs. Wildcards, queries, and fragments are refused. Only the port of a `localhost` or `127.0.0.1` address can be different.
 
 ## Start the MCP in terminal 2
 
@@ -141,13 +137,11 @@ npm exec --yes --cache .scratch/npm-cache \
   --package=@modelcontextprotocol/inspector@2.15.0 \
   -- mcp-inspector --cli \
   --server-url http://localhost:8081/mcp \
-  --client-id shelf-mcp \
-  --callback-url http://127.0.0.1:6276/oauth/callback \
   --method tools/call \
   --tool-name shelf_status
 ```
 
-Inspector opens the login page. Sign in with GitHub if asked, then select **Approve** on Shelf's consent page.
+Inspector registers itself in Shelf, then opens the login page. Sign in with GitHub if asked, then select **Approve** on Shelf's consent page.
 If the browser does not open, use the authorization URL Inspector prints in your terminal.
 The result must include `authenticated: true`, your numeric Owner ID, and the access-token expiry.
 
@@ -184,8 +178,9 @@ The Rust process sends access tokens only to the configured Shelf issuer, over H
 It does not follow redirects or cache accepted tokens. If Shelf cannot check a token, the MCP refuses the request.
 `/oauth/session` accepts only the token in the Authorization header. Browser cookies and CLI keys do not grant MCP access.
 
-### Apps that register themselves
+### App registration
 
+- Each app registers itself. There is no other way to add an app.
 - Any app can register. Only your approval gives access, and each new connection needs a new approval.
 - An app chooses its own name, so the name can be false. The approval page shows the host that gets the access. Read it before you approve.
 - A callback must use HTTPS, or HTTP on `localhost` or `127.0.0.1`. For these two, the port can change, because desktop apps take a new port for each login.

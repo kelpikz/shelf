@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func configureMCP(c *Config, resource, client, redirects string) error {
+func configureMCP(c *Config, resource string) error {
 	if resource == "" {
 		return nil
 	}
@@ -14,27 +14,11 @@ func configureMCP(c *Config, resource, client, redirects string) error {
 	if err != nil || !safeOAuthURL(u) || u.Path != "/mcp" {
 		return fmt.Errorf("MCP_RESOURCE_URL must be an HTTPS URL ending in /mcp; only loopback hosts can use HTTP")
 	}
-	if len(client) == 0 || len(client) > 128 || strings.ContainsAny(client, "\r\n\t ") {
-		return fmt.Errorf("MCP_CLIENT_ID must have 1 to 128 characters without whitespace")
-	}
-	// Optional: apps can register themselves.
-	var allowed []string
-	for _, raw := range strings.Split(redirects, ",") {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		r, e := url.Parse(raw)
-		if e != nil || !safeOAuthURL(r) || r.Path == "" {
-			return fmt.Errorf("MCP_REDIRECT_URIS must contain HTTPS callback URLs; only loopback hosts can use HTTP")
-		}
-		allowed = append(allowed, raw)
-	}
 	issuer, err := url.Parse(c.AdminURL)
 	if err != nil || !safeOAuthURL(issuer) {
 		return fmt.Errorf("MCP login requires HTTPS ADMIN_URL; only loopback hosts can use HTTP")
 	}
-	c.MCPResourceURL, c.MCPClientID, c.MCPRedirectURIs = resource, client, allowed
+	c.MCPResourceURL = resource
 	return nil
 }
 

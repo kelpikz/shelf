@@ -23,8 +23,6 @@ services:
       UPLOAD_MAX_UNPACKED_BYTES: ${UPLOAD_MAX_UNPACKED_BYTES:-52428800}
       UPLOAD_TIMEOUT_SECONDS: ${UPLOAD_TIMEOUT_SECONDS:-120}
       MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:?Set MCP_RESOURCE_URL in .env}
-      MCP_CLIENT_ID: ${MCP_CLIENT_ID:-shelf-mcp}
-      MCP_REDIRECT_URIS: ${MCP_REDIRECT_URIS:-}
     volumes:
       - data:/data
     read_only: true

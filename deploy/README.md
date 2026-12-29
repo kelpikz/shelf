@@ -208,11 +208,7 @@ Then ask the app: "Log in to Shelf". Open the address that it shows, and type th
 If the app says that Shelf does not know it, remove Shelf from the app and add it again.
 Shelf forgets an app that you do not approve in one day.
 
-If an app cannot register itself, add its callback address to `.env`. Then use the client ID `shelf-mcp` in the app, without a secret:
-
-```sh
-MCP_REDIRECT_URIS=https://app.example/callback
-```
+An app that cannot register itself cannot connect.
 
 The key of the MCP is in the `shelf_mcp-data` volume. A redeploy keeps it. You do not need a backup of it.
 To stop only the MCP, run `docker compose stop mcp`. To cancel access, use the Admin page:

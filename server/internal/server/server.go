@@ -19,7 +19,7 @@ import (
 func New(cfg config.Config, p auth.Provider, sessions *auth.Sessions, cli *auth.CLI, s *sites.Sites, oauth *auth.OAuth) http.Handler {
 	adminHost, filesHost := host(cfg.AdminURL), host(cfg.FilesURL)
 	app := admin.New(cfg.OwnerEmail, cfg.OwnerGitHubID, cfg.AdminURL, cfg.FilesURL, p, sessions, cli, s)
-	app.OAuth, app.MCPResource, app.MCPClientID, app.MCPRedirectURIs = oauth, cfg.MCPResourceURL, cfg.MCPClientID, cfg.MCPRedirectURIs
+	app.OAuth, app.MCPResource = oauth, cfg.MCPResourceURL
 	adminApp := app.Handler()
 	a := api.New(cfg.AdminURL, cfg.FilesURL, cli, s)
 	if cfg.UploadTimeout > 0 {

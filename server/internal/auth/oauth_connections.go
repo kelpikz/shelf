@@ -12,7 +12,7 @@ type OAuthConnection struct {
 	ExpiresAt time.Time
 }
 
-// Connections names the app from the settings by its client ID.
+// Connections includes a grant whose app has no record, so the Owner can still cancel it.
 func (o *OAuth) Connections(ctx context.Context) ([]OAuthConnection, error) {
 	rows, err := o.db.QueryContext(ctx, `SELECT g.id,g.client_id,coalesce(c.name,g.client_id),coalesce(c.redirect_uris,'[]'),g.scope,g.expires_at
 		FROM oauth_grants g LEFT JOIN oauth_clients c ON c.id=g.client_id
