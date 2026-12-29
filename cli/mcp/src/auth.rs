@@ -5,16 +5,12 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use shelf_core::util::now;
 
-/// Base64 makes a file 4/3 larger, so this holds 10 MiB of files and some space.
-const DEFAULT_MAX_BODY: usize = 16 << 20;
-
 #[derive(Clone)]
 pub(super) struct Settings {
     pub resource: String,
     pub issuer: String,
     pub bind: SocketAddr,
     pub public_url: Url,
-    pub max_body: usize, // one MCP request, with the files of an upload
 }
 
 impl Settings {
@@ -25,19 +21,11 @@ impl Settings {
             _ => {}
         }
         let read = |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.into());
-        let mut settings = Self::parse(
+        Self::parse(
             &read("SHELF_MCP_URL", "http://localhost:8081/mcp"),
             &read("SHELF_MCP_BIND", "127.0.0.1:8081"),
             &read("SHELF_URL", "http://localhost:8080"),
-        )?;
-        if let Ok(raw) = std::env::var("SHELF_MCP_MAX_BODY_BYTES") {
-            settings.max_body = raw
-                .parse()
-                .ok()
-                .filter(|n| *n > 0)
-                .context("SHELF_MCP_MAX_BODY_BYTES must be a number above 0.")?;
-        }
-        Ok(settings)
+        )
     }
 
     pub fn parse(resource: &str, bind: &str, issuer: &str) -> Result<Self> {
@@ -60,7 +48,6 @@ impl Settings {
             issuer: issuer_url.origin().ascii_serialization(),
             bind,
             public_url,
-            max_body: DEFAULT_MAX_BODY,
         })
     }
 

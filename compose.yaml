@@ -47,7 +47,6 @@ services:
     environment:
       SHELF_MCP_URL: ${MCP_RESOURCE_URL}
       SHELF_URL: ${ADMIN_URL}
-      SHELF_MCP_MAX_BODY_BYTES: ${SHELF_MCP_MAX_BODY_BYTES:-16777216}
     volumes:
       - mcp-data:/data # only the MCP's key
     tmpfs:

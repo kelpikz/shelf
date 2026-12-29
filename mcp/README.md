@@ -102,7 +102,6 @@ To change a setting, put it in `cli/.env`. Git ignores this file too.
 | `SHELF_MCP_BIND` | `127.0.0.1:8081` | The local listener. |
 | `SHELF_URL` | `http://localhost:8080` | The trusted Shelf issuer. |
 | `SHELF_MCP_KEY_FILE` | `.shelf-mcp-key.json` | The file for the key from `shelf_login`. |
-| `SHELF_MCP_MAX_BODY_BYTES` | `16777216` | The largest request, with the files of an upload. |
 
 Plain HTTP is allowed only on loopback hosts. Remote URLs require HTTPS.
 The MCP refuses requests for another host, and requests from a page of another website (the `Origin` header).

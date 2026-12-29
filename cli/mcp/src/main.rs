@@ -30,6 +30,10 @@ use tools::Tools;
 /// What the MCP asks for. A connection with only shelf:read cannot change Sites.
 const SCOPES: [&str; 2] = ["shelf:read", "shelf:write"];
 
+/// The largest request, with the files of an upload. Base64 makes a file 4/3 larger,
+/// so this holds 12 MiB of binary files. nginx and mem_limit must allow it too.
+const MAX_BODY: usize = 16 << 20;
+
 /// Only one request larger than this is in memory at a time.
 const LARGE: u64 = 1 << 20;
 
@@ -48,7 +52,6 @@ struct AppState {
 }
 
 fn router(config: Settings, shelf: Shelf) -> Result<Router> {
-    let max_body = config.max_body;
     let state = Arc::new(AppState {
         config,
         http: auth::http_client()?,
@@ -63,7 +66,7 @@ fn router(config: Settings, shelf: Shelf) -> Result<Router> {
             .disable_allowed_hosts()
             .with_legacy_session_mode(false)
             .with_json_response(true)
-            .with_max_request_body_bytes(max_body),
+            .with_max_request_body_bytes(MAX_BODY),
     );
     let protected = Router::new()
         .route_service("/mcp", service)
@@ -73,7 +76,7 @@ fn router(config: Settings, shelf: Shelf) -> Result<Router> {
         .route("/.well-known/oauth-protected-resource", get(metadata))
         .merge(protected)
         .with_state(state.clone())
-        .layer(tower_http::limit::RequestBodyLimitLayer::new(max_body))
+        .layer(tower_http::limit::RequestBodyLimitLayer::new(MAX_BODY))
         .layer(middleware::from_fn_with_state(state, check_address));
     // Outside check_address: a health check on the Docker host has a different Host.
     Ok(Router::new()

@@ -184,6 +184,21 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
 }
 
 #[tokio::test]
+async fn a_request_over_the_limit_is_refused_before_it_is_read() {
+    let request = Request::builder()
+        .uri("/mcp")
+        .method("POST")
+        .header("host", "localhost:8081")
+        .header("content-length", MAX_BODY + 1)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app(settings()).oneshot(request).await.unwrap().status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}
+
+#[tokio::test]
 async fn health_check_works_with_any_host() {
     let request = Request::builder()
         .uri("/healthz")

@@ -137,7 +137,7 @@ The MCP is a second container, and it starts together with shelf. It lets an AI 
        server_name files-mcp.ajitha.fyi;
        # ssl_certificate and ssl_certificate_key: the same as for your other hosts
 
-       client_max_body_size 17m;       # above SHELF_MCP_MAX_BODY_BYTES (16 MiB)
+       client_max_body_size 17m;       # above the 16 MiB limit of the MCP
        location / {
            limit_req zone=shelf_mcp burst=20 nodelay;
            proxy_pass http://127.0.0.1:8081;
