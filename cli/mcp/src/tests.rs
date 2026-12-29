@@ -183,6 +183,11 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
         if payload["method"] == "tools/list" {
             let tools = result["result"]["tools"].as_array().unwrap();
             assert!(tools.iter().any(|t| t["name"] == "shelf_status"));
+            for name in ["shelf_list_files", "shelf_fetch"] {
+                let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+                assert_eq!(tool["annotations"]["readOnlyHint"], true);
+                assert_eq!(tool["annotations"]["destructiveHint"], false);
+            }
         }
         if payload["method"] == "tools/call" {
             let status = &result["result"]["structuredContent"];

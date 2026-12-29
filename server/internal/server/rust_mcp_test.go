@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -471,4 +474,150 @@ func TestRustMCPUploads(t *testing.T) {
 
 	reader := m.connect(t, "shelf:read")
 	m.refused(t, reader, "shelf_upload", args("folder", obj{"replace": true}, index), "can only read")
+}
+
+func TestRustMCPFetch(t *testing.T) {
+	m := newMCP(t)
+	ctx := context.Background()
+	type obj = map[string]any
+	m.shelfLogin(t, m.connect(t, "shelf:read shelf:write"))
+	reader := m.connect(t, "shelf:read") // a read-only connection can do all of this
+
+	png := string([]byte{0x89, 'P', 'N', 'G', 0, 0xff, '\r', '\n'})
+	site := map[string]string{"index.html": "<h1>héllo</h1>", "css/a.css": "h1 {color: green}", "docs/x/y.txt": "deep\n"}
+	docs := map[string]string{"docs/x/y.txt": "deep\n"}
+	many := map[string]string{"index.html": "many"}
+	for i := range 39 {
+		many[fmt.Sprintf("notes/%02d.txt", i)] = fmt.Sprintf("note %d", i)
+	}
+	pictures := map[string]string{"index.html": "<img src='img/a.png'>", "img/a.png": png}
+	m.publish(t, "site", site) // a new Site is Private
+	m.publish(t, "many", many)
+	m.publish(t, "pictures", pictures)
+	m.publish(t, "one", map[string]string{"notes.txt": "one"})
+	m.publish(t, "old", site)
+	if err := m.sites.SetVisibility(ctx, "many", sites.Public); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.sites.SetArchived(ctx, "old", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// list gives the files as name to size, and the names in order.
+	list := func(args obj) (obj, map[string]int, []string) {
+		t.Helper()
+		reply := m.ok(t, reader, "shelf_list_files", args)
+		sizes, names := map[string]int{}, []string{}
+		for _, f := range reply["files"].([]any) {
+			file := f.(obj)
+			name := file["name"].(string)
+			sizes[name] = int(file["size"].(float64))
+			names = append(names, name)
+		}
+		return reply, sizes, names
+	}
+	for _, tc := range []struct {
+		args obj
+		want map[string]string
+	}{
+		{obj{"path": "site"}, site},
+		{obj{"path": "site", "folder": "docs"}, docs},
+		{obj{"path": "many"}, many},
+		{obj{"path": "one"}, map[string]string{"notes.txt": "one"}},
+		{obj{"path": "old"}, site},
+	} {
+		reply, sizes, names := list(tc.args)
+		want := map[string]int{}
+		for name, content := range tc.want {
+			want[name] = len(content)
+		}
+		if !maps.Equal(sizes, want) || len(names) != len(want) || reply["total"] != float64(len(want)) || reply["next_cursor"] != nil {
+			t.Errorf("list %v: %v", tc.args, reply)
+		}
+		if got := reply["site"].(obj)["path"]; got != tc.args["path"] {
+			t.Errorf("list %v: Site %v", tc.args, got)
+		}
+	}
+
+	// The pages join to the full list: no file two times, and none missing.
+	var joined []string
+	var pages []int
+	args := obj{"path": "many", "limit": 15}
+	for range 10 { // a cursor that does not move must not run for ever
+		reply, _, names := list(args)
+		joined, pages = append(joined, names...), append(pages, len(names))
+		if reply["total"] != 40.0 {
+			t.Errorf("page total: %v", reply["total"])
+		}
+		if reply["next_cursor"] == nil {
+			break
+		}
+		args["cursor"] = reply["next_cursor"]
+	}
+	if want := slices.Sorted(maps.Keys(many)); !slices.Equal(joined, want) || !slices.Equal(pages, []int{15, 15, 10}) {
+		t.Errorf("pages %v: %v", pages, joined)
+	}
+
+	// fetch gives the files as name to content, and the names that were omitted.
+	fetch := func(args obj) (obj, map[string]string, []string) {
+		t.Helper()
+		reply := m.ok(t, reader, "shelf_fetch", args)
+		files, omitted := map[string]string{}, []string{}
+		for _, f := range reply["files"].([]any) {
+			file := f.(obj)
+			name, content := file["name"].(string), file["content"].(string)
+			if file["encoding"] == "base64" {
+				b, err := base64.StdEncoding.DecodeString(content)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				content = string(b)
+			} else if file["encoding"] != "text" {
+				t.Errorf("%s: encoding %v", name, file["encoding"])
+			}
+			if _, again := files[name]; again || file["size"] != float64(len(content)) {
+				t.Errorf("%s: size %v, or it is there two times", name, file["size"])
+			}
+			files[name] = content
+		}
+		for _, f := range reply["omitted"].([]any) {
+			omitted = append(omitted, f.(obj)["name"].(string))
+		}
+		return reply, files, omitted
+	}
+	for _, tc := range []struct {
+		args    obj
+		want    map[string]string
+		omitted []string
+	}{
+		{args: obj{"path": "site"}, want: site},
+		{args: obj{"path": "many"}, want: many}, // no limit of 32 files
+		{args: obj{"path": "site", "folder": "docs"}, want: docs},
+		{args: obj{"path": "site", "file": "docs/x/y.txt"}, want: docs},
+		{args: obj{"path": "one"}, want: map[string]string{"notes.txt": "one"}},
+		{args: obj{"path": "old"}, want: site},
+		{args: obj{"path": "pictures"}, want: map[string]string{"index.html": pictures["index.html"]}, omitted: []string{"img/a.png"}},
+		{args: obj{"path": "pictures", "file": "img/a.png"}, want: map[string]string{}, omitted: []string{"img/a.png"}},
+		{args: obj{"path": "pictures", "include_binary": true}, want: pictures},
+		{args: obj{"path": "pictures", "file": "img/a.png", "include_binary": true}, want: map[string]string{"img/a.png": png}},
+	} {
+		reply, files, omitted := fetch(tc.args)
+		if !maps.Equal(files, tc.want) || !slices.Equal(omitted, tc.omitted) || reply["complete"] != (len(tc.omitted) == 0) || reply["path"] != tc.args["path"] {
+			t.Errorf("fetch %v: %v", tc.args, reply)
+		}
+	}
+	reply, _, _ := fetch(obj{"path": "pictures", "include_binary": true})
+	for _, f := range reply["files"].([]any) {
+		if file := f.(obj); file["name"] == "img/a.png" && file["encoding"] != "base64" {
+			t.Errorf("binary file: %v", file)
+		}
+	}
+
+	for _, tool := range []string{"shelf_list_files", "shelf_fetch"} {
+		m.refused(t, reader, tool, obj{"path": "missing"}, "No Site at this path.")
+		m.refused(t, reader, tool, obj{"path": "site", "folder": "nope"}, "Folder not found.")
+	}
+	m.refused(t, reader, "shelf_fetch", obj{"path": "site", "file": "nope.txt"}, "File not found.")
+	m.refused(t, reader, "shelf_fetch", obj{"path": "site", "file": "docs"}, "is a folder")
+	m.refused(t, reader, "shelf_fetch", obj{"path": "site", "folder": "docs", "file": "index.html"}, "not both")
 }

@@ -1,4 +1,5 @@
 mod config;
+mod fetch;
 mod keystore;
 mod login;
 mod manage;
@@ -38,6 +39,21 @@ enum Command {
         /// Include Archived Sites
         #[arg(long)]
         all: bool,
+    },
+    /// List files in a Site or folder
+    Files {
+        /// A Site or folder, for example news or news/data
+        target: String,
+    },
+    /// Save a Site, folder, or file on this computer
+    Fetch {
+        /// A Site, folder, or file, for example news/data/notes.txt
+        target: String,
+        /// Where to save it. The default is its name in the current folder.
+        dest: Option<PathBuf>,
+        /// Replace matching files and keep other files
+        #[arg(long)]
+        force: bool,
     },
     /// Make a Site Public
     Public { path: String },
@@ -148,6 +164,12 @@ fn main() -> ExitCode {
 fn run(server: &str, command: Command) -> Result<()> {
     match command {
         Command::List { all } => manage::list(server, all),
+        Command::Files { target } => fetch::files(server, &target),
+        Command::Fetch {
+            target,
+            dest,
+            force,
+        } => fetch::run(server, &target, dest.as_deref(), force),
         Command::Public { path } => {
             manage::change(server, &path, SiteChange::visibility(Visibility::Public))
         }

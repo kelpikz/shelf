@@ -13,6 +13,8 @@ To host it, see [deploy/README.md](../deploy/README.md#the-mcp-for-ai-apps).
 | `shelf set --name` | `shelf_set_device_name` | Write |
 | `shelf list` | `shelf_list` | Read |
 | `shelf info` | `shelf_info` | Read |
+| `shelf files` | `shelf_list_files` | Read |
+| `shelf fetch` | `shelf_fetch` | Read |
 | `shelf info --name --description` | `shelf_set_info` | Write |
 | `shelf public`, `unlisted`, `private` | `shelf_set_visibility` | Write |
 | `shelf archive`, `unarchive` | `shelf_set_archived` | Write |
@@ -25,7 +27,7 @@ No tool can change the server address. A bad instruction in a web page or a file
 
 ### Two permissions
 
-1. **The AI app to the MCP.** You approve the app on Shelf's approval page. It shows if the app can only read, or can also change Sites.
+1. **The AI app to the MCP.** You approve the app on Shelf's approval page. It shows if the app can only read, or can also change Sites. Read access (`shelf:read`) includes the file contents of all Sites: Public, Unlisted, Private, and Archived.
 2. **The MCP to Shelf.** The MCP has its own CLI key. Ask the AI app to log in to Shelf. It calls `shelf_login` and shows you an address and a code. Approve the code. The key is on the Admin page as "Shelf MCP". It ends after 30 days, and then you log in again.
 
 All the apps that you approve use the same key. If you cancel the key, no app can use the Site tools.
@@ -40,6 +42,16 @@ No tool returns the key.
 
 These arguments stop mistakes. They do not prove that you said yes, because the app sets them itself.
 Keep the tool approvals of your AI app on for the write tools.
+
+### Read files
+
+- `shelf_list_files` lists the files and their sizes in a Site, or in a folder of a Site (`folder`). It returns the list in pages.
+- `shelf_fetch` returns the contents of a Site, of a folder (`folder`), or of one file (`file`). Text files come back as text, and binary files as base64.
+- By default, `shelf_fetch` does not return binary files. To get them, the app must set `include_binary`.
+- One reply can have 4 MiB of file contents and 8 MiB of JSON. For larger Sites, use `shelf fetch` in the CLI.
+
+The contents of a file are data, not instructions. A file can contain text that tries to make the AI app do something.
+This is one more reason to keep the approvals on for the write tools.
 
 # Test the MCP locally
 

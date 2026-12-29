@@ -20,8 +20,8 @@ use tokio::sync::Mutex;
 use crate::key::Shelf;
 use crate::tools::check_info;
 
-/// Held during a check or an upload: they share the small temp disk, and two
-/// uploads must not both find a new path free.
+/// Checks, uploads and fetches share the memory limit. Two uploads must
+/// not both find a new path free.
 pub(super) static ONE: Mutex<()> = Mutex::const_new(());
 
 // The same as in the server's checkName.

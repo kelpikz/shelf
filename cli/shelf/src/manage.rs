@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use shelf_core::client::{Client, Site, SiteChange, Visibility};
 use std::io::{self, BufRead, Write};
 
-fn connection(server: &str) -> Result<(Client, String)> {
+pub(super) fn connection(server: &str) -> Result<(Client, String)> {
     let Some(key) = current_key(server)? else {
         bail!("You are not logged in to {server}. Run: shelf login");
     };

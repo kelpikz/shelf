@@ -347,5 +347,9 @@ func TestOAuthConsentSaysWhatTheScopeAllows(t *testing.T) {
 		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.text) {
 			t.Errorf("scope %q: %d %s", tc.scope, w.Code, w.Body)
 		}
+		const read = "It can see all your Sites and read all their files, also the Private and Archived ones."
+		if tc.code == 200 && !strings.Contains(w.Body.String(), read) {
+			t.Errorf("scope %q does not say that the app can read files: %s", tc.scope, w.Body)
+		}
 	}
 }

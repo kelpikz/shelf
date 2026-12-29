@@ -1,7 +1,8 @@
-//! One function for each API request. Answers are JSON. Every error has the
+//! One function for each API request. Every error has the
 //! shape {"error": {"code": "...", "message": "..."}}.
 
 use std::fmt;
+use std::io::{BufReader, Read};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -10,7 +11,37 @@ use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::checks::Limits;
+use crate::checks::{Limits, validate_relative_name};
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct FileList {
+    pub site: Site,
+    pub files: Vec<FileEntry>,
+    pub total: usize,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct ArchiveStream {
+    pub kind: SiteKind,
+    pub etag: String,
+    pub reader: Response,
+}
+
+#[derive(Debug)]
+pub struct FileStream {
+    pub kind: SiteKind,
+    pub etag: String,
+    pub size: u64,
+    pub reader: Response,
+}
 
 pub struct Client {
     base: String,
@@ -264,9 +295,8 @@ impl Client {
 
     /// The server's upload limits.
     pub fn limits(&self, key: &str) -> Result<Limits> {
-        let limits: Limits = self
-            .send(Method::GET, "/limits", Some(key), None)?
-            .json()
+        let response = self.send(Method::GET, "/limits", Some(key), None)?;
+        let limits: Limits = serde_json::from_reader(BufReader::new(response.take(64 << 10)))
             .context("The limits response is not valid.")?;
         if limits.bytes == 0
             || limits.entries == 0
@@ -314,6 +344,146 @@ impl Client {
             site.validate(&site.path)?;
         }
         Ok(sites)
+    }
+
+    fn files_url(&self, path: &str, route: &str, folder: Option<&str>) -> Result<Url> {
+        let mut url = self.site_url(path)?;
+        url.path_segments_mut().unwrap().push(route);
+        if let Some(folder) = folder {
+            validate_relative_name(folder)?;
+            url.query_pairs_mut().append_pair("folder", folder);
+        }
+        Ok(url)
+    }
+
+    pub fn list_files(
+        &self,
+        key: &str,
+        path: &str,
+        folder: Option<&str>,
+        cursor: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<FileList> {
+        let mut url = self.files_url(path, "files", folder)?;
+        if let Some(cursor) = cursor {
+            validate_relative_name(cursor)?;
+            url.query_pairs_mut().append_pair("cursor", cursor);
+        }
+        if let Some(n) = limit {
+            if !(1..=1000).contains(&n) {
+                bail!("Use a limit from 1 to 1000.");
+            }
+            url.query_pairs_mut().append_pair("limit", &n.to_string());
+        }
+        let response = checked_response(self.http.get(url).bearer_auth(key).send()?)?;
+        if response.status() != 200 {
+            bail!("The server did not return a file list.");
+        }
+        // Allow for 1000 names of 1024 bytes and JSON escapes per page.
+        let mut page: FileList = serde_json::from_reader(BufReader::new(response.take(8 << 20)))
+            .context("The file list is not valid.")?;
+        page.site.validate(path)?;
+        if page.site.kind == SiteKind::File {
+            validate_relative_name(&page.site.file)?;
+        }
+        let prefix = folder.map(|f| format!("{f}/")).unwrap_or_default();
+        let mut previous = cursor;
+        for file in &page.files {
+            validate_relative_name(&file.name)?;
+            if !file.name.starts_with(&prefix)
+                || previous.is_some_and(|p| p >= file.name.as_str())
+                || (page.site.kind == SiteKind::File && file.name != page.site.file)
+            {
+                bail!("The server returned an unexpected file name.");
+            }
+            previous = Some(&file.name);
+        }
+        page.next_cursor = page.next_cursor.filter(|s| !s.is_empty());
+        if limit.is_some_and(|limit| page.files.len() > limit)
+            || page.files.len() > page.total
+            || page
+                .next_cursor
+                .as_ref()
+                .is_some_and(|s| Some(s) != page.files.last().map(|f| &f.name))
+        {
+            bail!("The server returned an invalid file list.");
+        }
+        Ok(page)
+    }
+
+    pub fn fetch_archive(
+        &self,
+        key: &str,
+        path: &str,
+        folder: Option<&str>,
+        timeout: Duration,
+    ) -> Result<ArchiveStream> {
+        let url = self.files_url(path, "archive", folder)?;
+        self.download(key, url, timeout, "application/gzip")
+    }
+
+    pub fn fetch_file(
+        &self,
+        key: &str,
+        path: &str,
+        name: &str,
+        timeout: Duration,
+    ) -> Result<FileStream> {
+        validate_relative_name(name)?;
+        let mut url = self.files_url(path, "files", None)?;
+        url.path_segments_mut().unwrap().extend(name.split('/'));
+        let ArchiveStream { kind, etag, reader } =
+            self.download(key, url, timeout, "application/octet-stream")?;
+        let size = reader
+            .headers()
+            .get("Content-Length")
+            .context("Missing file size.")?
+            .to_str()?
+            .parse()?;
+        Ok(FileStream {
+            kind,
+            etag,
+            size,
+            reader,
+        })
+    }
+
+    fn download(
+        &self,
+        key: &str,
+        url: Url,
+        timeout: Duration,
+        mime: &str,
+    ) -> Result<ArchiveStream> {
+        let reader = checked_response(
+            self.http
+                .get(url)
+                .bearer_auth(key)
+                .timeout(timeout)
+                .send()?,
+        )?;
+        let headers = reader.headers();
+        if reader.status() != 200
+            || headers.get("Content-Type").is_none_or(|v| v != mime)
+            || headers.contains_key("Content-Encoding")
+        {
+            bail!("The server returned an unexpected download.");
+        }
+        let kind = match headers
+            .get("X-Shelf-Site-Kind")
+            .and_then(|v| v.to_str().ok())
+        {
+            Some("file") => SiteKind::File,
+            Some("folder") => SiteKind::Folder,
+            _ => bail!("The server did not give a valid Site kind."),
+        };
+        let etag = headers
+            .get("ETag")
+            .filter(|v| !v.is_empty())
+            .context("Missing Site ETag.")?
+            .to_str()?
+            .to_owned();
+        Ok(ArchiveStream { kind, etag, reader })
     }
 
     pub fn change_site(&self, key: &str, path: &str, change: SiteChange) -> Result<Site> {
@@ -443,14 +613,14 @@ fn checked_response(resp: Response) -> Result<Response> {
     if status.is_success() {
         return Ok(resp);
     }
-    let mut err = resp
-        .json::<ErrorBody>()
-        .map(|b| b.error)
-        .unwrap_or_else(|_| ApiError {
-            status: 0,
-            code: String::new(),
-            message: format!("The server answered with HTTP {}.", status.as_u16()),
-        });
+    let mut err =
+        serde_json::from_reader::<_, ErrorBody>(std::io::BufReader::new(resp.take(64 << 10)))
+            .map(|b| b.error)
+            .unwrap_or_else(|_| ApiError {
+                status: 0,
+                code: String::new(),
+                message: format!("The server answered with HTTP {}.", status.as_u16()),
+            });
     err.status = status.as_u16();
     Err(err.into())
 }
