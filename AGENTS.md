@@ -10,7 +10,7 @@ Building v1. The server has the GitHub login, the Admin page, the Sites part, Se
 
 - **Server:** Go and SQLite, in `server/`. One process serves two hosts: `files.ajitha.fyi` (the Sites and the Index page) and the admin host, for example `files-admin.ajitha.fyi` (the Admin page and the API).
 - **CLI:** Rust, in `cli/`. The command is `shelf`.
-- **MCP:** Rust, in `cli/mcp/`. The program is `shelf-mcp`. It gives AI apps the same work as the CLI. It is an optional second container.
+- **MCP:** Rust, in `cli/mcp/`. The program is `shelf-mcp`. It gives AI apps the same work as the CLI. It runs in a second container.
 - **Deploy:** one Docker image with one data volume. It runs behind the nginx that is on the Owner's server. The Owner does the deploy.
 
 ## Where things are
