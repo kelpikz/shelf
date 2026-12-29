@@ -310,6 +310,7 @@ textarea.text-input { height: auto; padding: 10px 12px; resize: vertical; line-h
 .cli form { margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .cli .btn { width: 100%; }
 .cli form .btn { margin-top: 8px; }
+.cli p { overflow-wrap: anywhere; }
 
 .field-label { font-size: 13px; font-weight: 600; color: var(--muted); }
 

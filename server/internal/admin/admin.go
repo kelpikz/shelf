@@ -54,6 +54,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /cli/keys/{id}/update", a.updateKey)
 	if a.mcpEnabled() {
 		mux.HandleFunc("GET /.well-known/oauth-authorization-server", a.oauthMetadata)
+		mux.HandleFunc("POST /oauth/register", a.oauthRegister)
 		mux.HandleFunc("GET /oauth/authorize", a.oauthAuthorize)
 		mux.HandleFunc("POST /oauth/authorize", a.oauthDecision)
 		mux.HandleFunc("POST /oauth/token", a.oauthToken)

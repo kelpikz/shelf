@@ -80,8 +80,8 @@
     {{range .Connections}}
     <div class="site">
       <div class="site-info">
-        <strong>{{.ClientID}}</strong>
-        <span class="muted small">{{if canWrite .Scope}}can see and change Sites{{else}}can see Sites{{end}} · <span title="{{.ExpiresAt.UTC.Format "2 Jan 2006, 15:04"}} UTC">{{endsIn $.Now .ExpiresAt}}</span></span>
+        <strong>{{.Client.Name}}</strong>
+        <span class="muted small">{{with .Client.Hosts}}{{.}} · {{end}}{{if canWrite .Scope}}can see and change Sites{{else}}can see Sites{{end}} · <span title="{{.ExpiresAt.UTC.Format "2 Jan 2006, 15:04"}} UTC">{{endsIn $.Now .ExpiresAt}}</span></span>
       </div>
       <div class="site-actions">
         <form method="post" action="/oauth/connections/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.Session.CSRF}}"><button class="btn btn-ghost btn-small">Cancel</button></form>

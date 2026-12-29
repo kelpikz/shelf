@@ -17,12 +17,13 @@ func configureMCP(c *Config, resource, client, redirects string) error {
 	if len(client) == 0 || len(client) > 128 || strings.ContainsAny(client, "\r\n\t ") {
 		return fmt.Errorf("MCP_CLIENT_ID must have 1 to 128 characters without whitespace")
 	}
-	if redirects == "" {
-		return fmt.Errorf("MCP_REDIRECT_URIS must list the client's exact callback URLs")
-	}
+	// Optional: apps can register themselves.
 	var allowed []string
 	for _, raw := range strings.Split(redirects, ",") {
 		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
 		r, e := url.Parse(raw)
 		if e != nil || !safeOAuthURL(r) || r.Path == "" {
 			return fmt.Errorf("MCP_REDIRECT_URIS must contain HTTPS callback URLs; only loopback hosts can use HTTP")
