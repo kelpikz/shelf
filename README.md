@@ -65,11 +65,11 @@ shelf status
 
 ### Deploy
 
-The server runs as one Docker image with one data volume, behind your own HTTPS proxy. See [deploy/README.md](deploy/README.md) for the steps.
+The server and the MCP run as two Docker images, behind your own HTTPS proxy. Each one has its own data volume. See [deploy/README.md](deploy/README.md) for the steps.
 
 You need:
 
-- Two host names, one for the Sites and one for the Admin page.
+- Three host names: one for the Sites, one for the Admin page, and one for the MCP.
 - A [GitHub OAuth app](https://github.com/settings/developers) for the login.
 - The email address and the numeric GitHub ID of the Owner.
 

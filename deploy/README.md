@@ -69,7 +69,7 @@ docker compose ps --all
 ```
 
 For a new local setup, copy `server/local.example.env` to `server/.env` and fill in the values.
-Keep your existing `server/.env` if it is already configured.
+Keep your existing `server/.env` if it is already configured. If it has no `MCP_RESOURCE_URL`, add `MCP_RESOURCE_URL=http://localhost:8081/mcp`.
 For local Docker use, add `--env-file server/.env` after `docker compose` in each command.
 Also add `shelf` at the end of the build, create, and start commands, because the MCP container needs an HTTPS address.
 To run the MCP locally, see [mcp/README.md](../mcp/README.md#test-the-mcp-locally).
@@ -232,6 +232,8 @@ docker compose down
 ```
 
 Do not add `--volumes` or `-v`. Those flags delete the database and all Site files.
+
+If your `.env` is from before the MCP, first add `MCP_RESOURCE_URL`. Without it, all `docker compose` commands stop with an error, and the running containers continue.
 
 To update, build or load the new images, then run:
 

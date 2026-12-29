@@ -111,6 +111,7 @@ func TestOAuthApprovalPageShowsTheWebsite(t *testing.T) {
 		t.Fatalf("the page does not show who gets the access: %s", text)
 	}
 	// Another app's callback, and an app that Shelf does not know.
+	localClient(t, h)
 	for field, value := range map[string]string{"redirect_uri": "http://localhost:8091/callback", "client_id": "shelf_app_unknown"} {
 		bad, _ := url.ParseQuery(q.Encode())
 		bad.Set(field, value)

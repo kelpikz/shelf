@@ -39,7 +39,7 @@ func canWrite(scope string) bool {
 }
 
 func (a *App) loginContinuation(r *http.Request) string {
-	if c, err := r.Cookie(oauthNextCookie); err == nil {
+	if c, err := r.Cookie(oauthNextCookie); err == nil && a.mcpEnabled() {
 		if q, err := url.ParseQuery(c.Value); err == nil {
 			client, err := a.OAuth.Client(r.Context(), q.Get("client_id"))
 			if err == nil && a.validOAuthRequest(client, q) {
