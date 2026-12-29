@@ -150,6 +150,8 @@ func TestOAuthRegistrationRefusesUnsafeApps(t *testing.T) {
 		"too long":          {uris("https://app.example/" + strings.Repeat("a", 512)), "invalid_redirect_uri"},
 		"not JSON":          {`redirect_uris=x`, "invalid_client_metadata"},
 		"too large":         {`{"client_name":"` + strings.Repeat("a", 20<<10) + `"}`, "invalid_client_metadata"},
+		"padding":           {uris("https://app.example/cb") + strings.Repeat(" ", 20<<10), "invalid_client_metadata"},
+		"data after JSON":   {uris("https://app.example/cb") + "x", "invalid_client_metadata"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			resp := register(h, tc.body)

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -128,9 +129,9 @@ func (a *App) oauthRegister(w http.ResponseWriter, r *http.Request) {
 		Name      string   `json:"client_name"`
 		Redirects []string `json:"redirect_uris"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" || json.NewDecoder(r.Body).Decode(&app) != nil {
+	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	if err != nil || mediaType != "application/json" || readErr != nil || json.Unmarshal(body, &app) != nil {
 		oauthErrorText(w, "invalid_client_metadata", "Send a JSON object of 16 KB or less.")
 		return
 	}
