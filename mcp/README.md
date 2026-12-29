@@ -66,12 +66,10 @@ This local backup does not replace an off-server backup.
 
 ## Start Shelf in terminal 1
 
-Add these lines to `server/.env` one time:
+Add this line to `server/.env` one time:
 
 ```bash
 MCP_RESOURCE_URL=http://localhost:8081/mcp
-MCP_CLIENT_ID=shelf-mcp
-MCP_REDIRECT_URIS=http://127.0.0.1:6276/oauth/callback
 ```
 
 Then, from the repo root:
@@ -82,46 +80,32 @@ go run .
 ```
 
 The OAuth routes stay disabled when `MCP_RESOURCE_URL` is unset.
-`MCP_REDIRECT_URIS` is optional. It is only for apps that use the client ID in `MCP_CLIENT_ID` and do not register themselves.
-It is a comma-separated list of exact callback URLs. Wildcards, queries, and fragments are refused. Only the port of a `localhost` or `127.0.0.1` address can be different.
 
 ## Start the MCP in terminal 2
 
-Create `cli/.env` one time. Git ignores this file:
-
-```bash
-OWNER_GITHUB_ID=<your numeric GitHub ID>
-```
-
-Then, from the repo root:
+From the repo root:
 
 ```bash
 cd cli
 cargo run -p shelf-mcp
 ```
 
-`shelf-mcp` reads `.env` from the current folder. The `shelf` command does not.
-
-Set the numeric ID to the same account as Shelf's Owner setting.
-This is an account ID, not a GitHub token. The Rust process does not read `server/.env` or need the GitHub client secret.
+It needs no settings for this test. It does not read `server/.env` or need the GitHub client secret.
 It saves the key from `shelf_login` in `cli/.shelf-mcp-key.json`. Git ignores this file.
 
-You can put any of these settings in `cli/.env`. The defaults are:
+To change a setting, put it in `cli/.env`. Git ignores this file too.
+`shelf-mcp` reads `.env` from the current folder. The `shelf` command does not. The defaults are:
 
 | Setting | Default | Purpose |
 |---|---|---|
 | `SHELF_MCP_URL` | `http://localhost:8081/mcp` | The resource URL in OAuth requests and tokens. Must match `MCP_RESOURCE_URL`. |
 | `SHELF_MCP_BIND` | `127.0.0.1:8081` | The local listener. |
 | `SHELF_URL` | `http://localhost:8080` | The trusted Shelf issuer. |
-| `OWNER_GITHUB_ID` | Required | The allowed Owner account. |
-| `SHELF_MCP_ALLOWED_ORIGINS` | MCP's own origin | Optional comma-separated browser origins. No wildcard origins. |
 | `SHELF_MCP_KEY_FILE` | `.shelf-mcp-key.json` | The file for the key from `shelf_login`. |
-| `SHELF_KEY` | None | Optional CLI key. The MCP uses it in place of the key file, and `shelf_login` is off. |
-| `SHELF_MCP_MAX_BODY_BYTES` | `16777216` | The largest request, with the files of an upload. |
 
 Plain HTTP is allowed only on loopback hosts. Remote URLs require HTTPS.
-Host and Origin checks reject requests addressed to another host or sent from an unapproved web origin.
-Native clients, including Inspector's CLI, do not need an Origin header.
+The MCP refuses requests for another host, and requests from a page of another website (the `Origin` header).
+Apps that run in a web page cannot connect. Other apps, for example Inspector's CLI, do not need an `Origin` header.
 
 ## Test with MCP Inspector in terminal 3
 
@@ -141,13 +125,11 @@ npm exec --yes --cache .scratch/npm-cache \
   --package=@modelcontextprotocol/inspector@2.15.0 \
   -- mcp-inspector --cli \
   --server-url http://localhost:8081/mcp \
-  --client-id shelf-mcp \
-  --callback-url http://127.0.0.1:6276/oauth/callback \
   --method tools/call \
   --tool-name shelf_status
 ```
 
-Inspector opens the login page. Sign in with GitHub if asked, then select **Approve** on Shelf's consent page.
+Inspector registers itself in Shelf, then opens the login page. Sign in with GitHub if asked, then select **Approve** on Shelf's consent page.
 If the browser does not open, use the authorization URL Inspector prints in your terminal.
 The result must include `authenticated: true`, your numeric Owner ID, and the access-token expiry.
 
@@ -171,7 +153,7 @@ Reference: [Inspector CLI OAuth options](https://github.com/modelcontextprotocol
 4. The client sends an authorization request with its client ID, callback URL, MCP resource URL, and an S256 PKCE challenge.
 5. Shelf uses the existing GitHub login and Owner check, then shows an explicit approval page.
 6. The client exchanges a one-use code and its PKCE verifier for an access token and refresh token.
-7. The MCP checks the opaque access token with Shelf's `/oauth/session` endpoint on every protected request. It checks the issuer, Owner ID, audience, scope, and expiry of the result.
+7. The MCP checks the opaque access token with Shelf's `/oauth/session` endpoint on every protected request. Shelf accepts only the token of a connection that you approved. The MCP checks the issuer, audience, scope, and expiry of the result.
 
 Codes last one minute. Pending login requests last ten minutes.
 Access tokens last up to 15 minutes. A grant lasts 30 days from the first exchange.
@@ -184,8 +166,9 @@ The Rust process sends access tokens only to the configured Shelf issuer, over H
 It does not follow redirects or cache accepted tokens. If Shelf cannot check a token, the MCP refuses the request.
 `/oauth/session` accepts only the token in the Authorization header. Browser cookies and CLI keys do not grant MCP access.
 
-### Apps that register themselves
+### App registration
 
+- Each app registers itself. There is no other way to add an app.
 - Any app can register. Only your approval gives access, and each new connection needs a new approval.
 - An app chooses its own name, so the name can be false. The approval page shows the host that gets the access. Read it before you approve.
 - A callback must use HTTPS, or HTTP on `localhost` or `127.0.0.1`. For these two, the port can change, because desktop apps take a new port for each login.

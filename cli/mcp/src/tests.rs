@@ -10,14 +10,12 @@ fn settings() -> Settings {
         "http://localhost:8081/mcp",
         "127.0.0.1:8081",
         "http://localhost:8080",
-        "1",
-        "",
     )
     .unwrap()
 }
 
 fn app(config: Settings) -> Router {
-    let shelf = Shelf::new(config.issuer.clone(), "no-key-file.json".into(), None);
+    let shelf = Shelf::new(config.issuer.clone(), "no-key-file.json".into());
     router(config, shelf).unwrap()
 }
 
@@ -29,25 +27,13 @@ fn configuration_refuses_remote_http_and_unsafe_urls() {
         "https://name:password@mcp.example/mcp",
         "https://mcp.example/other",
     ] {
-        assert!(Settings::parse(url, "127.0.0.1:8081", "http://localhost:8080", "1", "").is_err());
+        assert!(Settings::parse(url, "127.0.0.1:8081", "http://localhost:8080").is_err());
     }
     assert!(
         Settings::parse(
             "http://localhost:8081/mcp",
             "127.0.0.1:8081",
             "http://evil.example",
-            "1",
-            ""
-        )
-        .is_err()
-    );
-    assert!(
-        Settings::parse(
-            "http://localhost:8081/mcp",
-            "127.0.0.1:8081",
-            "http://localhost:8080",
-            "",
-            ""
         )
         .is_err()
     );
@@ -106,7 +92,7 @@ async fn discovery_is_public_but_cookie_only_and_bad_hosts_cannot_call_tools() {
 }
 
 #[test]
-fn token_identity_must_match_issuer_owner_audience_expiry_and_scope() {
+fn token_identity_must_match_issuer_audience_expiry_and_scope() {
     let config = settings();
     let valid = || Identity {
         iss: config.issuer.clone(),
@@ -116,11 +102,10 @@ fn token_identity_must_match_issuer_owner_audience_expiry_and_scope() {
         expires_at: now() + 60,
     };
     assert!(config.accepts(&valid()));
-    for field in ["iss", "sub", "aud", "scope", "expires"] {
+    for field in ["iss", "aud", "scope", "expires"] {
         let mut identity = valid();
         match field {
             "iss" => identity.iss = "https://evil.example".into(),
-            "sub" => identity.sub = "2".into(),
             "aud" => identity.aud = "other".into(),
             "scope" => identity.scope = "shelf:reader".into(),
             _ => identity.expires_at = now() - 1,
@@ -138,14 +123,7 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let config = Settings::parse(
-        "https://mcp.example/mcp",
-        "127.0.0.1:8081",
-        &issuer,
-        "1",
-        "",
-    )
-    .unwrap();
+    let config = Settings::parse("https://mcp.example/mcp", "127.0.0.1:8081", &issuer).unwrap();
     let issuer_copy = issuer.clone();
     let revoked = Arc::new(AtomicBool::new(false));
     let revoked_copy = revoked.clone();
@@ -206,6 +184,21 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
 }
 
 #[tokio::test]
+async fn a_request_over_the_limit_is_refused_before_it_is_read() {
+    let request = Request::builder()
+        .uri("/mcp")
+        .method("POST")
+        .header("host", "localhost:8081")
+        .header("content-length", MAX_BODY + 1)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app(settings()).oneshot(request).await.unwrap().status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}
+
+#[tokio::test]
 async fn health_check_works_with_any_host() {
     let request = Request::builder()
         .uri("/healthz")
@@ -216,8 +209,6 @@ async fn health_check_works_with_any_host() {
         "https://mcp.example/mcp",
         "0.0.0.0:8081",
         "https://shelf.example",
-        "1",
-        "",
     )
     .unwrap();
     assert_eq!(

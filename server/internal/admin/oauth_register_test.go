@@ -46,8 +46,7 @@ func TestOAuthAppRegistersItselfAndConnects(t *testing.T) {
 	}
 
 	callback := "http://localhost:50002/cb" // a different port than in the registration
-	q := authorizationQuery()
-	q.Set("client_id", app.ID)
+	q := authorizationQuery(app.ID)
 	q.Set("redirect_uri", callback)
 	get := func(path string) *http.Response {
 		r := httptest.NewRequest("GET", adminURL+path, nil)
@@ -104,8 +103,7 @@ func TestOAuthApprovalPageShowsTheWebsite(t *testing.T) {
 		ID string `json:"client_id"`
 	}
 	json.NewDecoder(register(h, `{"client_name":"Claude","redirect_uris":["https://evil.example/cb"]}`).Body).Decode(&app)
-	q := authorizationQuery()
-	q.Set("client_id", app.ID)
+	q := authorizationQuery(app.ID)
 	q.Set("redirect_uri", "https://evil.example/cb")
 	r := httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+q.Encode(), nil)
 	r.AddCookie(c)
@@ -113,6 +111,7 @@ func TestOAuthApprovalPageShowsTheWebsite(t *testing.T) {
 		t.Fatalf("the page does not show who gets the access: %s", text)
 	}
 	// Another app's callback, and an app that Shelf does not know.
+	localClient(t, h)
 	for field, value := range map[string]string{"redirect_uri": "http://localhost:8091/callback", "client_id": "shelf_app_unknown"} {
 		bad, _ := url.ParseQuery(q.Encode())
 		bad.Set(field, value)

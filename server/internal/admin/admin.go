@@ -13,18 +13,16 @@ import (
 )
 
 type App struct {
-	OwnerEmail      string
-	OwnerGitHubID   int64
-	AdminURL        string // origin of the admin host, for the Origin check
-	FilesURL        string // origin of the Sites host, for the links to Sites
-	Provider        auth.Provider
-	Sessions        *auth.Sessions
-	CLI             *auth.CLI
-	Sites           *sites.Sites
-	OAuth           *auth.OAuth
-	MCPResource     string
-	MCPClientID     string
-	MCPRedirectURIs []string
+	OwnerEmail    string
+	OwnerGitHubID int64
+	AdminURL      string // origin of the admin host, for the Origin check
+	FilesURL      string // origin of the Sites host, for the links to Sites
+	Provider      auth.Provider
+	Sessions      *auth.Sessions
+	CLI           *auth.CLI
+	Sites         *sites.Sites
+	OAuth         *auth.OAuth
+	MCPResource   string
 
 	pages map[string]*template.Template
 }

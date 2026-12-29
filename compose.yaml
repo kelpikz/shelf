@@ -22,10 +22,7 @@ services:
       UPLOAD_MAX_BYTES: ${UPLOAD_MAX_BYTES:-10485760}
       UPLOAD_MAX_UNPACKED_BYTES: ${UPLOAD_MAX_UNPACKED_BYTES:-52428800}
       UPLOAD_TIMEOUT_SECONDS: ${UPLOAD_TIMEOUT_SECONDS:-120}
-      # Empty MCP_RESOURCE_URL: no MCP logins.
-      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-}
-      MCP_CLIENT_ID: ${MCP_CLIENT_ID:-shelf-mcp}
-      MCP_REDIRECT_URIS: ${MCP_REDIRECT_URIS:-}
+      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:?Set MCP_RESOURCE_URL in .env}
     volumes:
       - data:/data
     read_only: true
@@ -39,9 +36,7 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # Optional: docker compose --profile mcp up -d
   mcp:
-    profiles: [mcp]
     image: shelf-mcp:local
     build:
       context: .
@@ -50,11 +45,8 @@ services:
     ports:
       - "127.0.0.1:8081:8081"
     environment:
-      SHELF_MCP_URL: ${MCP_RESOURCE_URL:-}
+      SHELF_MCP_URL: ${MCP_RESOURCE_URL}
       SHELF_URL: ${ADMIN_URL}
-      OWNER_GITHUB_ID: ${OWNER_GITHUB_ID}
-      SHELF_MCP_ALLOWED_ORIGINS: ${SHELF_MCP_ALLOWED_ORIGINS:-}
-      SHELF_MCP_MAX_BODY_BYTES: ${SHELF_MCP_MAX_BODY_BYTES:-16777216}
     volumes:
       - mcp-data:/data # only the MCP's key
     tmpfs:

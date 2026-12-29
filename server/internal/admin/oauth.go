@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -40,9 +39,9 @@ func canWrite(scope string) bool {
 }
 
 func (a *App) loginContinuation(r *http.Request) string {
-	if c, err := r.Cookie(oauthNextCookie); err == nil {
+	if c, err := r.Cookie(oauthNextCookie); err == nil && a.mcpEnabled() {
 		if q, err := url.ParseQuery(c.Value); err == nil {
-			client, err := a.findOAuthClient(r.Context(), q.Get("client_id"))
+			client, err := a.OAuth.Client(r.Context(), q.Get("client_id"))
 			if err == nil && a.validOAuthRequest(client, q) {
 				return "/oauth/authorize?" + q.Encode()
 			}
@@ -67,17 +66,9 @@ func oauthErrorText(w http.ResponseWriter, code, text string) {
 	oauthJSON(w, 400, map[string]string{"error": code, "error_description": text})
 }
 
-// findOAuthClient gives the app from the settings, or one that registered itself.
-func (a *App) findOAuthClient(ctx context.Context, id string) (auth.OAuthClient, error) {
-	if id == a.MCPClientID {
-		return auth.OAuthClient{ID: id, Name: id, RedirectURIs: a.MCPRedirectURIs}, nil
-	}
-	return a.OAuth.Client(ctx, id)
-}
-
-// oauthClient is findOAuthClient that also answers the request on an error.
+// oauthClient finds the app, and answers the request on an error.
 func (a *App) oauthClient(w http.ResponseWriter, r *http.Request, id string) (auth.OAuthClient, bool) {
-	client, err := a.findOAuthClient(r.Context(), id)
+	client, err := a.OAuth.Client(r.Context(), id)
 	if errors.Is(err, auth.ErrOAuthClient) {
 		oauthErrorText(w, "invalid_client", "Shelf does not know this app. Remove Shelf from the app, then add it again.")
 		return client, false
@@ -213,7 +204,7 @@ func (a *App) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 	allowOAuthCallback(w, q.Get("redirect_uri"))
 	callback, _ := url.Parse(q.Get("redirect_uri"))
 	a.render(w, 200, "oauth.html", map[string]any{
-		"Request": id, "Client": client.Name, "SelfRegistered": client.ID != a.MCPClientID,
+		"Request": id, "Client": client.Name,
 		"Host": callback.Host, "OnComputer": callback.Scheme == "http", "Redirect": q.Get("redirect_uri"),
 		"CSRF": sess.CSRF, "CanWrite": canWrite(scope),
 	})
