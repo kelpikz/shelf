@@ -83,41 +83,30 @@ The OAuth routes stay disabled when `MCP_RESOURCE_URL` is unset.
 
 ## Start the MCP in terminal 2
 
-Create `cli/.env` one time. Git ignores this file:
-
-```bash
-OWNER_GITHUB_ID=<your numeric GitHub ID>
-```
-
-Then, from the repo root:
+From the repo root:
 
 ```bash
 cd cli
 cargo run -p shelf-mcp
 ```
 
-`shelf-mcp` reads `.env` from the current folder. The `shelf` command does not.
-
-Set the numeric ID to the same account as Shelf's Owner setting.
-This is an account ID, not a GitHub token. The Rust process does not read `server/.env` or need the GitHub client secret.
+It needs no settings for this test. It does not read `server/.env` or need the GitHub client secret.
 It saves the key from `shelf_login` in `cli/.shelf-mcp-key.json`. Git ignores this file.
 
-You can put any of these settings in `cli/.env`. The defaults are:
+To change a setting, put it in `cli/.env`. Git ignores this file too.
+`shelf-mcp` reads `.env` from the current folder. The `shelf` command does not. The defaults are:
 
 | Setting | Default | Purpose |
 |---|---|---|
 | `SHELF_MCP_URL` | `http://localhost:8081/mcp` | The resource URL in OAuth requests and tokens. Must match `MCP_RESOURCE_URL`. |
 | `SHELF_MCP_BIND` | `127.0.0.1:8081` | The local listener. |
 | `SHELF_URL` | `http://localhost:8080` | The trusted Shelf issuer. |
-| `OWNER_GITHUB_ID` | Required | The allowed Owner account. |
-| `SHELF_MCP_ALLOWED_ORIGINS` | MCP's own origin | Optional comma-separated browser origins. No wildcard origins. |
 | `SHELF_MCP_KEY_FILE` | `.shelf-mcp-key.json` | The file for the key from `shelf_login`. |
-| `SHELF_KEY` | None | Optional CLI key. The MCP uses it in place of the key file, and `shelf_login` is off. |
 | `SHELF_MCP_MAX_BODY_BYTES` | `16777216` | The largest request, with the files of an upload. |
 
 Plain HTTP is allowed only on loopback hosts. Remote URLs require HTTPS.
-Host and Origin checks reject requests addressed to another host or sent from an unapproved web origin.
-Native clients, including Inspector's CLI, do not need an Origin header.
+The MCP refuses requests for another host, and requests from a page of another website (the `Origin` header).
+Apps that run in a web page cannot connect. Other apps, for example Inspector's CLI, do not need an `Origin` header.
 
 ## Test with MCP Inspector in terminal 3
 
@@ -165,7 +154,7 @@ Reference: [Inspector CLI OAuth options](https://github.com/modelcontextprotocol
 4. The client sends an authorization request with its client ID, callback URL, MCP resource URL, and an S256 PKCE challenge.
 5. Shelf uses the existing GitHub login and Owner check, then shows an explicit approval page.
 6. The client exchanges a one-use code and its PKCE verifier for an access token and refresh token.
-7. The MCP checks the opaque access token with Shelf's `/oauth/session` endpoint on every protected request. It checks the issuer, Owner ID, audience, scope, and expiry of the result.
+7. The MCP checks the opaque access token with Shelf's `/oauth/session` endpoint on every protected request. Shelf accepts only the token of a connection that you approved. The MCP checks the issuer, audience, scope, and expiry of the result.
 
 Codes last one minute. Pending login requests last ten minutes.
 Access tokens last up to 15 minutes. A grant lasts 30 days from the first exchange.

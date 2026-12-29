@@ -111,9 +111,6 @@ async fn require_owner(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if request.method() == axum::http::Method::OPTIONS {
-        return StatusCode::NO_CONTENT.into_response();
-    }
     let headers = request.headers();
     if headers.get_all(header::AUTHORIZATION).iter().count() != 1 {
         return challenge(&state.config);
@@ -177,43 +174,15 @@ async fn check_address(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if headers.get_all(header::ORIGIN).iter().count() > 1 {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let origin = headers.get(header::ORIGIN).cloned();
-    if origin.as_ref().is_some_and(|origin| {
-        origin
-            .to_str()
-            .ok()
-            .is_none_or(|o| !state.config.origins.iter().any(|allowed| allowed == o))
-    }) {
+    // Browsers send Origin. A page of another website must not call the MCP.
+    let own = state.config.origin();
+    if headers.get_all(header::ORIGIN).iter().any(|o| *o != own) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut response = next.run(request).await;
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    if let Some(origin) = origin {
-        let headers = response.headers_mut();
-        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        headers.insert(header::VARY, "Origin".parse().unwrap());
-        headers.insert(
-            header::ACCESS_CONTROL_ALLOW_METHODS,
-            "POST, GET, DELETE, OPTIONS".parse().unwrap(),
-        );
-        headers.insert(
-            header::ACCESS_CONTROL_ALLOW_HEADERS,
-            "Authorization, Content-Type, Accept, MCP-Protocol-Version, MCP-Session-Id"
-                .parse()
-                .unwrap(),
-        );
-        headers.insert(
-            header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            "WWW-Authenticate, MCP-Session-Id, MCP-Protocol-Version"
-                .parse()
-                .unwrap(),
-        );
-    }
     response
 }
 

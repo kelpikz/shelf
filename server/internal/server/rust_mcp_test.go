@@ -71,7 +71,7 @@ func newMCP(t *testing.T) *mcpTest {
 	cmd := exec.Command(binary)
 	cmd.Dir = t.TempDir() // no .env here
 	cmd.Env = append(os.Environ(), "SHELF_URL="+m.url, "SHELF_MCP_URL="+mcpResource, "SHELF_MCP_BIND="+bind,
-		"SHELF_MCP_KEY_FILE="+m.keyFile, "OWNER_GITHUB_ID=1", "SHELF_KEY=",
+		"SHELF_MCP_KEY_FILE="+m.keyFile,
 		"NO_PROXY=*", "no_proxy=*", "HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY=")
 	var logs bytes.Buffer
 	cmd.Stderr = &logs
