@@ -11,15 +11,32 @@ use serde::Deserialize;
 use crate::util::size;
 use crate::{links, secrets};
 
+pub const MAX_NAME: usize = 1024;
+pub const MAX_SEGMENT: usize = 255;
+pub const MAX_SLASHES: usize = 15;
+
 /// A name inside a Site uses "/" on every system.
 pub fn validate_relative_name(name: &str) -> Result<()> {
-    if name.len() > 1024
-        || name.matches('/').count() > 15
+    validate_name(name, false)
+}
+
+/// A folder upload can contain dotfiles and node_modules. The caller skips
+/// them before writing any files. Their depth does not count, but traversal
+/// is invalid even in skipped names.
+pub fn validate_folder_upload_name(name: &str) -> Result<()> {
+    validate_name(name, name.split('/').any(is_skipped))
+}
+
+fn validate_name(name: &str, skipped: bool) -> Result<()> {
+    if name.len() > MAX_NAME
+        || (!skipped && name.matches('/').count() > MAX_SLASHES)
         || name.contains(['\\', ':'])
-        || name.bytes().any(|b| b.is_ascii_control())
-        || name
-            .split('/')
-            .any(|p| p.is_empty() || p.len() > 255 || p.starts_with('.') || p == "node_modules")
+        || name.contains(char::is_control)
+        || name.split('/').any(|p| {
+            matches!(p, "" | "." | "..")
+                || p.len() > MAX_SEGMENT
+                || (!skipped && (p.starts_with('.') || p == "node_modules"))
+        })
     {
         bail!("Use a file or folder name like data/notes.txt inside the Site.");
     }

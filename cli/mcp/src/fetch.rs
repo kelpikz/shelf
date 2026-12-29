@@ -137,29 +137,56 @@ fn read_content(
     include_binary: bool,
     remaining: u64,
 ) -> Result<Option<(&'static str, String)>> {
-    let prefix = if include_binary { 0 } else { size.min(8192) };
-    let mut bytes = vec![0; prefix as usize];
-    reader.read_exact(&mut bytes)?;
-    // A partial UTF-8 character at the end may continue in the next block.
-    let binary = bytes.contains(&0)
-        || std::str::from_utf8(&bytes).is_err_and(|e| e.error_len().is_some() || prefix == size);
-    if binary {
-        let rest = size - prefix;
-        ensure!(
-            io::copy(&mut reader.take(rest), &mut io::sink())? == rest,
-            "The file is incomplete."
-        );
-        return Ok(None);
+    if include_binary {
+        ensure!(size <= remaining, TOO_LARGE);
+        let mut bytes = vec![0; usize::try_from(size)?];
+        reader.read_exact(&mut bytes)?;
+        return Ok(Some(match String::from_utf8(bytes) {
+            Ok(text) if !text.contains('\0') => ("text", text),
+            Ok(text) => ("base64", BASE64_STANDARD.encode(text)),
+            Err(e) => ("base64", BASE64_STANDARD.encode(e.as_bytes())),
+        }));
+    }
+
+    // An oversized file can still be omitted. Scan it to the first binary
+    // byte or EOF without keeping its contents. Carry at most 3 UTF-8 bytes.
+    let mut text = String::new();
+    let mut chunk = [0; 8192];
+    let mut carry = 0;
+    let mut left = size;
+    while left > 0 {
+        let n = left.min((chunk.len() - carry) as u64) as usize;
+        let end = carry + n;
+        reader.read_exact(&mut chunk[carry..end])?;
+        left -= n as u64;
+        let block = &chunk[..end];
+        let valid = match std::str::from_utf8(block) {
+            Ok(s) => s,
+            Err(e) if e.error_len().is_none() && left > 0 => {
+                std::str::from_utf8(&block[..e.valid_up_to()])?
+            }
+            Err(_) => return omit(reader, left),
+        };
+        if valid.contains('\0') {
+            return omit(reader, left);
+        }
+        if size <= remaining {
+            text.push_str(valid);
+        }
+        let used = valid.len();
+        carry = end - used;
+        chunk.copy_within(used..end, 0);
     }
     ensure!(size <= remaining, TOO_LARGE);
-    bytes.resize(usize::try_from(size)?, 0);
-    reader.read_exact(&mut bytes[prefix as usize..])?;
-    if !bytes.contains(&0)
-        && let Ok(text) = std::str::from_utf8(&bytes)
-    {
-        return Ok(Some(("text", text.to_owned())));
-    }
-    Ok(include_binary.then(|| ("base64", BASE64_STANDARD.encode(bytes))))
+    Ok(Some(("text", text)))
+}
+
+fn omit(reader: &mut dyn Read, left: u64) -> Result<Option<(&'static str, String)>> {
+    ensure!(
+        io::copy(&mut reader.take(left), &mut io::sink())? == left,
+        "The file is incomplete."
+    );
+    Ok(None)
 }
 
 impl Budget {

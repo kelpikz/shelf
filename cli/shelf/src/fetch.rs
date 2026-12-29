@@ -36,9 +36,14 @@ pub fn files(server: &str, target: &str) -> Result<()> {
     let (path, folder) = split(target)?;
     let (client, key) = connection(server)?;
     let mut cursor = None;
+    let mut first_etag = None;
     let mut n = 0;
     loop {
         let page = client.list_files(&key, path, folder, cursor.as_deref(), Some(1000))?;
+        if first_etag.as_ref().is_some_and(|etag| etag != &page.etag) {
+            bail!("The Site changed while listing files. Try again.");
+        }
+        first_etag.get_or_insert(page.etag);
         n += page.files.len();
         for file in page.files {
             println!("{:>12}  {}", size(file.size), file.name);
@@ -99,15 +104,7 @@ pub fn run(server: &str, target: &str, dest: Option<&Path>, force: bool) -> Resu
         }
     };
     let root = resolve_destination(&label)?;
-    let exists = check_folder(&root, force)?;
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".shelf-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o700));
-    }
-    let stage = builder.tempdir_in(parent(&root))?;
+    let (stage, exists) = stage_folder(&root, force)?;
     // The outer folder stays private. The folder we publish gets normal
     // permissions, with the Owner's umask applied at creation.
     let tree = stage.path().join("files");
@@ -195,18 +192,32 @@ fn inspect(path: &Path) -> Result<Option<Metadata>> {
     Ok(Some(meta))
 }
 
-fn check_folder(root: &Path, force: bool) -> Result<bool> {
-    let Some(meta) = inspect(root)? else {
-        return Ok(false);
+/// Check for an empty folder before creating the private staging folder.
+/// Stage on the destination volume, even when root is a mount point.
+fn stage_folder(root: &Path, force: bool) -> Result<(tempfile::TempDir, bool)> {
+    let exists = if let Some(meta) = inspect(root)? {
+        ensure!(meta.is_dir(), "{} is not a folder.", root.display());
+        if !force && fs::read_dir(root)?.next().transpose()?.is_some() {
+            bail!(
+                "{} is not empty. Use --force to replace matching files.",
+                root.display()
+            );
+        }
+        true
+    } else {
+        false
     };
-    ensure!(meta.is_dir(), "{} is not a folder.", root.display());
-    if !force && fs::read_dir(root)?.next().transpose()?.is_some() {
-        bail!(
-            "{} is not empty. Use --force to replace matching files.",
-            root.display()
-        );
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".shelf-fetch-"); // Site names cannot start with a dot.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    Ok(true)
+    Ok((
+        builder.tempdir_in(if exists { root } else { parent(root) })?,
+        exists,
+    ))
 }
 
 fn check_file(root: &Path, path: &Path, force: bool) -> Result<()> {
@@ -229,6 +240,14 @@ fn check_file(root: &Path, path: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn preserve_mode(staged: &Path, target: &Path) -> Result<()> {
+    if let Some(meta) = inspect(target)? {
+        fs::set_permissions(staged, meta.permissions())?;
+    }
+    Ok(())
+}
+
 fn merge(stage: &Path, root: &Path, files: &[String], force: bool) -> Result<()> {
     // Find conflicts before changing any file. A merge cannot be atomic.
     for name in files {
@@ -241,6 +260,8 @@ fn merge(stage: &Path, root: &Path, files: &[String], force: bool) -> Result<()>
             fs::create_dir_all(parent(&to))?;
             let from = stage.join(name);
             if force {
+                #[cfg(unix)]
+                preserve_mode(&from, &to)?;
                 fs::rename(from, &to)?;
             } else {
                 TempPath::try_from_path(from)?.persist_noclobber(&to)?;
@@ -304,6 +325,8 @@ impl StagedFile {
     fn publish(self, force: bool) -> Result<()> {
         check_file(&self.root, &self.dest, force)?;
         if force {
+            #[cfg(unix)]
+            preserve_mode(self.file.path(), &self.dest)?;
             self.file.persist(&self.dest)?;
         } else {
             self.file.persist_noclobber(&self.dest)?;
@@ -315,5 +338,41 @@ impl StagedFile {
             self.label.display()
         ));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staging_is_inside_existing_destinations_and_beside_new_ones() {
+        let parent = tempfile::tempdir().unwrap();
+        let dest = parent.path().join("out");
+        let (stage, exists) = stage_folder(&dest, false).unwrap();
+        assert!(!exists);
+        assert_eq!(stage.path().parent(), Some(parent.path()));
+        drop(stage);
+        fs::create_dir(&dest).unwrap();
+        for force in [false, true] {
+            if force {
+                fs::write(dest.join("keep"), "data").unwrap();
+            }
+            let (stage, exists) = stage_folder(&dest, force).unwrap();
+            assert!(exists);
+            assert_eq!(stage.path().parent(), Some(dest.as_path()));
+            assert!(
+                stage
+                    .path()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with('.')
+            );
+            let path = stage.path().to_owned();
+            drop(stage);
+            assert!(!path.exists());
+        }
     }
 }

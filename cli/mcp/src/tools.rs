@@ -257,16 +257,16 @@ impl Tools {
         Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<FetchArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let open = parts
+        let one = upload::ONE.lock().await;
+        if parts
             .extensions
             .get::<OpenRequest>()
-            .cloned()
-            .unwrap_or_default();
+            .is_none_or(|open| open.strong_count() == 0)
+        {
+            return Ok(refused("The request was cancelled. No files were fetched."));
+        }
         self.run_result(&parts, Access::Read, move |shelf| {
-            let _one = upload::ONE.blocking_lock();
-            if open.strong_count() == 0 {
-                bail!("The request was cancelled. No files were fetched.");
-            }
+            let _one = one;
             fetch::download(shelf, args, fetch::BUDGET)
         })
         .await

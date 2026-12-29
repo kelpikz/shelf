@@ -21,6 +21,8 @@ pub struct FileEntry {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct FileList {
+    #[serde(skip)] // The HTTP header, never a field in the tool result.
+    pub etag: String,
     pub site: Site,
     pub files: Vec<FileEntry>,
     pub total: usize,
@@ -379,9 +381,11 @@ impl Client {
         if response.status() != 200 {
             bail!("The server did not return a file list.");
         }
+        let etag = site_etag(&response)?;
         // Allow for 1000 names of 1024 bytes and JSON escapes per page.
         let mut page: FileList = serde_json::from_reader(BufReader::new(response.take(8 << 20)))
             .context("The file list is not valid.")?;
+        page.etag = etag;
         page.site.validate(path)?;
         if page.site.kind == SiteKind::File {
             validate_relative_name(&page.site.file)?;
@@ -477,12 +481,7 @@ impl Client {
             Some("folder") => SiteKind::Folder,
             _ => bail!("The server did not give a valid Site kind."),
         };
-        let etag = headers
-            .get("ETag")
-            .filter(|v| !v.is_empty())
-            .context("Missing Site ETag.")?
-            .to_str()?
-            .to_owned();
+        let etag = site_etag(&reader)?;
         Ok(ArchiveStream { kind, etag, reader })
     }
 
@@ -606,6 +605,16 @@ fn validate_path(path: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn site_etag(response: &Response) -> Result<String> {
+    Ok(response
+        .headers()
+        .get("ETag")
+        .filter(|v| !v.is_empty())
+        .context("Missing Site ETag.")?
+        .to_str()?
+        .to_owned())
 }
 
 fn checked_response(resp: Response) -> Result<Response> {

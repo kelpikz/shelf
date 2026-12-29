@@ -65,7 +65,7 @@ shelf fetch notes/index.html      # download one file to ./index.html
 ```
 
 - `shelf fetch` works for all Sites: Public, Unlisted, Private, and Archived.
-- It does not write over a file or into a folder that is not empty. To allow this, add `--force`.
+- For one file, `shelf fetch` stops if that file already exists (it can write a new file into a folder that is not empty). For a folder, it stops if the target folder is not empty. Add `--force` to replace matching files while keeping other local files.
 
 ### Rules for uploads
 

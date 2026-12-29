@@ -5,9 +5,10 @@ use super::*;
 use crate::fetch::{self, Budget, FetchArgs, FilesArgs};
 use support::*;
 
-fn tools(requests: Vec<(&'static str, Vec<u8>)>) -> Tools {
-    let shelf = Shelf::new(server(requests), "unused".into(), Some("test".into()));
-    Tools::new(Arc::new(shelf))
+fn tools(requests: Vec<(&'static str, Vec<u8>)>) -> (Tools, Server) {
+    let server = server(requests);
+    let shelf = Shelf::new(server.url.clone(), "unused".into(), Some("test".into()));
+    (Tools::new(Arc::new(shelf)), server)
 }
 
 fn read_only(open: &Arc<()>) -> Extension<Parts> {
@@ -32,7 +33,7 @@ async fn read_scope_lists_pages_and_fetches_a_whole_site_with_more_than_32_files
     let open = Arc::new(());
     let names: Vec<_> = (0..40).map(|n| format!("data/{n:02}")).collect();
     let files: Vec<_> = names.iter().map(|n| (n.as_str(), &b"abc"[..])).collect();
-    let tools = tools(vec![
+    let (tools, _server) = tools(vec![
         (
             "sites/news/files?folder=data&limit=50",
             page("data/00", "data/00"),
@@ -61,6 +62,7 @@ async fn read_scope_lists_pages_and_fetches_a_whole_site_with_more_than_32_files
             .structured_content
             .unwrap();
         assert_eq!(page["next_cursor"], next);
+        assert!(page.get("etag").is_none());
         assert_eq!(page["total"], 2);
     }
     let result = tools
@@ -76,7 +78,7 @@ async fn read_scope_lists_pages_and_fetches_a_whole_site_with_more_than_32_files
 #[tokio::test]
 async fn an_empty_subfolder_is_complete() {
     let open = Arc::new(());
-    let tools = tools(vec![
+    let (tools, _server) = tools(vec![
         ("limits", limits()),
         (
             "sites/news/archive?folder=empty",
@@ -105,7 +107,7 @@ async fn fetch_preserves_site_names_that_cannot_be_saved_on_windows() {
         ("aux.html", b"3"),
         ("notes.", b"4"),
     ]);
-    let tools = tools(vec![
+    let (tools, _server) = tools(vec![
         ("limits", limits()),
         ("sites/news/archive", archive("folder", &data)),
     ]);
@@ -127,7 +129,7 @@ async fn fetch_preserves_site_names_that_cannot_be_saved_on_windows() {
 #[tokio::test]
 async fn folder_keeps_names_and_binary_bytes_are_opt_in() {
     let open = Arc::new(());
-    let tools = tools(vec![
+    let (tools, _server) = tools(vec![
         ("limits", limits()),
         (
             "sites/news/archive?folder=data",
@@ -171,7 +173,7 @@ async fn folder_keeps_names_and_binary_bytes_are_opt_in() {
 
 #[tokio::test]
 async fn bad_targets_and_a_disconnect_while_waiting_do_no_work() {
-    let tools = tools(vec![]);
+    let (tools, _server) = tools(vec![]);
     let open = Arc::new(());
     let result = tools
         .shelf_fetch(
@@ -209,11 +211,11 @@ async fn bad_targets_and_a_disconnect_while_waiting_do_no_work() {
 
 #[test]
 fn omitted_large_images_do_not_use_the_content_budget() {
-    let mut image = vec![0; 5 << 20];
-    image[..4].copy_from_slice(b"\x89PNG");
+    let mut image = vec![b'a'; 5 << 20];
+    image[16 << 10] = 0;
     let text = format!("{}é", "a".repeat(8191));
     let data = gzip(&[("a.png", &image), ("index.html", text.as_bytes())]);
-    let tools = tools(vec![
+    let (tools, _server) = tools(vec![
         ("limits", limits()),
         ("sites/news/archive", archive("folder", &data)),
         ("limits", limits()),
@@ -247,6 +249,25 @@ fn omitted_large_images_do_not_use_the_content_budget() {
 }
 
 #[test]
+fn oversized_text_with_split_characters_is_not_binary() {
+    let mut text = vec![b'a'; (4 << 20) + 1];
+    text[8191..8195].copy_from_slice("🦀".as_bytes());
+    let (tools, _server) = tools(vec![
+        ("limits", limits()),
+        (
+            "sites/news/archive",
+            archive("folder", &gzip(&[("text", &text)])),
+        ),
+        ("limits", limits()),
+        ("sites/news/files/text", file(&text)),
+    ]);
+    for input in [json!({"path":"news"}), json!({"path":"news","file":"text"})] {
+        let err = fetch::download(&tools.shelf, args(input).0, fetch::BUDGET).unwrap_err();
+        assert!(err.to_string().contains("shelf_list_files"), "{err}");
+    }
+}
+
+#[test]
 fn source_and_serialized_limits_are_independent() {
     let make = || {
         tools(vec![
@@ -257,7 +278,10 @@ fn source_and_serialized_limits_are_independent() {
             ),
         ])
     };
-    let fetch = |budget| fetch::download(&make().shelf, args(json!({"path":"news"})).0, budget);
+    let fetch = |budget| {
+        let (tools, _server) = make();
+        fetch::download(&tools.shelf, args(json!({"path":"news"})).0, budget)
+    };
     let reply = fetch(Budget {
         source: 2,
         json: 1024,

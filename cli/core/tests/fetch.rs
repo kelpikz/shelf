@@ -31,12 +31,13 @@ fn reads_pages_and_streams_and_preserves_folder_errors() {
         ),
         ("sites/news/archive?folder=a", archive("folder", b"bytes")),
     ]);
-    let client = Client::new(&base).unwrap();
+    let client = Client::new(&base.url).unwrap();
     client.limits("test").unwrap();
     let list = client
         .list_files("test", "news", Some("a/b"), Some("a/b/a"), Some(1))
         .unwrap();
     assert!(list.site.archived);
+    assert_eq!(list.etag, "\"v1\"");
     assert_eq!(list.files[0].name, "a/b/c");
     assert!(list.next_cursor.is_none());
     let mut f = client
@@ -65,6 +66,7 @@ fn refuses_bad_responses() {
     let base = server(vec![
         ("sites/news/files", page("../x", "")),
         ("sites/news/files", page("a", "wrong")),
+        ("sites/news/files", page_with_etag("a", "", "")),
         ("sites/news/archive", file(b"x")),
         (
             "sites/news/archive",
@@ -72,13 +74,13 @@ fn refuses_bad_responses() {
                 200,
                 "application/gzip",
                 b"",
-                "X-Shelf-Site-Kind: folder\r\nContent-Encoding: gzip\r\n",
+                "ETag: \"v1\"\r\nX-Shelf-Site-Kind: folder\r\nContent-Encoding: gzip\r\n",
             ),
         ),
         ("sites/news/files/x", archive("folder", b"")),
     ]);
-    let client = Client::new(&base).unwrap();
-    for _ in 0..2 {
+    let client = Client::new(&base.url).unwrap();
+    for _ in 0..3 {
         assert!(client.list_files("test", "news", None, None, None).is_err());
     }
     for _ in 0..2 {
@@ -133,6 +135,7 @@ fn names_and_types_cannot_escape_or_alias_files() {
         "x:y",
         "a\x1f",
         "a\x7f",
+        "a\u{0085}",
         &"x".repeat(256),
         &("d/".repeat(16) + "x"),
         &("data/".repeat(210)),

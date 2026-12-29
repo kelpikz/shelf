@@ -15,15 +15,17 @@ fn run(
     if args[0] == "fetch" {
         requests.insert(0, ("limits", limits()));
     }
+    let server = server(requests);
     let out = Command::new(env!("CARGO_BIN_EXE_shelf"))
         .args(args)
         .current_dir(dir)
-        .env("SHELF_URL", server(requests))
+        .env("SHELF_URL", &server.url)
         .env("SHELF_KEY", "test")
         .env("NO_PROXY", "*")
         .env("NO_COLOR", "1")
         .output()
         .unwrap();
+    drop(server); // Join the worker and check the exact request sequence.
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -56,6 +58,28 @@ fn files_follows_each_cursor() {
             && text.contains("3 bytes")
             && text.find("data/a").unwrap() < text.find("data/b").unwrap()
     );
+}
+
+#[test]
+fn files_stops_before_printing_a_page_from_a_new_version() {
+    let dir = TempDir::new().unwrap();
+    let out = run(
+        &dir,
+        &["files", "news"],
+        vec![
+            ("sites/news/files?limit=1000", page("first", "first")),
+            (
+                "sites/news/files?cursor=first&limit=1000",
+                page_with_etag("second", "", "\"v2\""),
+            ),
+        ],
+        false,
+    );
+    assert!(
+        out.contains("The Site changed while listing files. Try again."),
+        "{out}"
+    );
+    assert!(!out.contains("second"));
 }
 
 #[test]
@@ -126,12 +150,14 @@ fn only_folder_errors_trigger_a_second_download() {
         )
     };
     let path = "sites/news/files/sub/data";
-    run(
+    // Only the limits and file requests are expected. No archive fallback.
+    let out = run(
         &dir,
         &["fetch", "news/sub/data"],
         vec![(path, missing("not_found"))],
         false,
     );
+    assert!(out.contains("missing"), "{out}");
     run(
         &dir,
         &["fetch", "news/sub/data"],
@@ -204,6 +230,7 @@ fn merge_checks_all_paths_and_the_trailer_before_replacing_files() {
     run(&dir, &["fetch", "news"], get(&new), false);
     let args = ["fetch", "news", "--force"];
     run(&dir, &args, get(&new[..new.len() - 8]), false);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
     assert_eq!(fs::read(root.join("a")).unwrap(), b"old");
     assert!(!root.join("data").exists());
     fs::write(root.join("data"), b"block").unwrap();
@@ -211,6 +238,7 @@ fn merge_checks_all_paths_and_the_trailer_before_replacing_files() {
     assert_eq!(fs::read(root.join("a")).unwrap(), b"old");
     fs::remove_file(root.join("data")).unwrap();
     run(&dir, &args, get(&new), true);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
     assert_eq!(fs::read(root.join("a")).unwrap(), b"new");
     assert_eq!(fs::read(root.join("keep")).unwrap(), b"keep");
     assert_eq!(fs::read(root.join("data/x")).unwrap(), b"x");
@@ -230,6 +258,40 @@ fn merge_into_an_empty_folder_without_force() {
         true,
     );
     assert_eq!(fs::read(dir.path().join("out/sub/x")).unwrap(), b"ok");
+}
+
+#[cfg(unix)]
+#[test]
+fn force_preserves_file_modes_and_merges_without_a_writable_parent() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("out");
+    fs::create_dir(&root).unwrap();
+    let path = root.join("secret");
+    fs::write(&path, "old").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    run(
+        &dir,
+        &["fetch", "news", "out", "--force"],
+        vec![(
+            "sites/news/archive",
+            archive("folder", &gzip(&[("secret", b"one")])),
+        )],
+        true,
+    );
+    assert_eq!(mode(), 0o600);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    run(
+        &dir,
+        &["fetch", "news/secret", "out", "--force"],
+        vec![("sites/news/files/secret", file(b"two"))],
+        true,
+    );
+    assert_eq!(mode(), 0o640);
+    assert_eq!(fs::read(&path).unwrap(), b"two");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[cfg(unix)]
