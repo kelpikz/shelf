@@ -117,20 +117,11 @@ This part is optional. The MCP is a second container. It lets an AI app upload a
 ### Set it up
 
 1. Make a DNS record for a third host, for example `files-mcp.ajitha.fyi`, and get its HTTPS certificate.
-2. Add these lines to `.env`:
+2. Add this line to `.env`:
 
    ```sh
    MCP_RESOURCE_URL=https://files-mcp.ajitha.fyi/mcp
-   MCP_REDIRECT_URIS=https://claude.ai/api/mcp/auth_callback,http://localhost:8123/callback
    ```
-
-   `MCP_REDIRECT_URIS` has the exact callback address of each AI app. Shelf refuses all others:
-
-   | App | Callback address |
-   |---|---|
-   | Claude (web, desktop, and mobile) | `https://claude.ai/api/mcp/auth_callback` |
-   | Claude Code | `http://localhost:8123/callback`, with the port that you choose |
-   | ChatGPT | The address on the settings page of the connector |
 
 3. Build the image. A 1 GB droplet does not have sufficient memory to build Rust code.
    Build on your computer, then copy and load the image as in [Build the image](#build-the-image):
@@ -204,16 +195,28 @@ curl --fail https://files-admin.ajitha.fyi/healthz
 
 ### Connect an AI app
 
-- **Claude:** add a custom connector with the URL `https://files-mcp.ajitha.fyi/mcp`. In the advanced settings, set the OAuth client ID to `shelf-mcp`. Leave the secret empty.
-- **Claude Code:**
+All apps use the same address: `https://files-mcp.ajitha.fyi/mcp`. The app registers itself in Shelf, so you do not need a client ID or a secret.
+
+- **Claude:** add a custom connector with the address.
+- **Claude Code:** run this command, then use `/mcp` to log in:
 
   ```sh
-  claude mcp add --transport http --client-id shelf-mcp --callback-port 8123 shelf https://files-mcp.ajitha.fyi/mcp
+  claude mcp add --transport http shelf https://files-mcp.ajitha.fyi/mcp
   ```
 
-  Then use `/mcp` to log in.
+- **ChatGPT, Gemini, and other apps:** find the page for a custom MCP server or a custom connector, and give it the address.
 
-Approve the connection on Shelf's page. Then ask the app: "Log in to Shelf". Open the address that it shows, and type the code.
+Shelf shows an approval page. Read where the access goes before you approve, because any app can call itself "Claude".
+Then ask the app: "Log in to Shelf". Open the address that it shows, and type the code.
+
+If the app says that Shelf does not know it, remove Shelf from the app and add it again.
+Shelf forgets an app that you do not approve in one day.
+
+If an app cannot register itself, add its callback address to `.env`. Then use the client ID `shelf-mcp` in the app, without a secret:
+
+```sh
+MCP_REDIRECT_URIS=https://app.example/callback
+```
 
 The key of the MCP is in the `shelf_mcp-data` volume. A redeploy keeps it. You do not need a backup of it.
 To stop only the MCP, run `docker compose --profile mcp stop mcp`. To cancel access, use the Admin page:
