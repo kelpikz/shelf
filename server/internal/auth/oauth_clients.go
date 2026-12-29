@@ -44,7 +44,7 @@ func (c OAuthClient) Allows(redirect string) bool {
 		return true
 	}
 	loopback := withoutLoopbackPort(redirect)
-	return loopback != "" && slices.ContainsFunc(c.RedirectURIs, func(registered string) bool {
+	return loopback != "" && SafeCallback(redirect) && slices.ContainsFunc(c.RedirectURIs, func(registered string) bool {
 		return withoutLoopbackPort(registered) == loopback
 	})
 }

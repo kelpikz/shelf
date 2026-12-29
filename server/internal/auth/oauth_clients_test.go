@@ -23,6 +23,8 @@ func TestOAuthClientAllowsOnlyItsCallbacks(t *testing.T) {
 		"http://localhost:3118/callback?x=1":  false,
 		"http://localhost.evil.test/callback": false,
 		"http://user@localhost:3118/callback": false,
+		"http://localhost:3118/callback#":     false,
+		"http://localhost:/callback":          false,
 		"":                                    false,
 	} {
 		if got := c.Allows(redirect); got != want {
