@@ -8,9 +8,9 @@
     <p>The access goes to {{if .OnComputer}}<strong>a program on your computer</strong>{{else}}<strong>{{.Host}}</strong>{{end}}.</p>
     <p class="alert">The app chose its own name, and Shelf cannot check it. Make sure that you know where the access goes.</p>
     {{if .CanWrite}}
-    <p>It can see all your Sites, also the Private and Archived ones. It can also <strong>upload, change, and delete Sites</strong>.</p>
+    <p>It can see all your Sites and read all their files, also the Private and Archived ones. It can also <strong>upload, change, and delete Sites</strong>.</p>
     {{else}}
-    <p>It can see all your Sites, also the Private and Archived ones. It cannot upload, change, or delete Sites.</p>
+    <p>It can see all your Sites and read all their files, also the Private and Archived ones. It cannot upload, change, or delete Sites.</p>
     {{end}}
     <p class="muted">Return address: {{.Redirect}}</p>
     <p class="fine">Approve only if you started this connection. Access lasts up to 30 days unless you revoke it.</p>

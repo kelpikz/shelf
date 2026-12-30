@@ -29,10 +29,11 @@ The site is currently live at https://files.ajitha.fyi
 - **One command to upload.** Upload a file or a folder to a path. An upload to a path that is in use replaces the Site in one step.
 - **Public, Unlisted, and Private Sites.** A new Site is Private. Only the Owner can see it. When you make it Public, it shows on the Index page. When you make it Unlisted, anyone with the link can open it, but it is not on the Index page.
 - **Archive and delete.** Archive takes a Site offline but keeps its files. Delete removes it permanently.
+- **Download.** Get a copy of a Site, a folder in it, or one file back to your computer.
 - **Upload checks.** Before an upload, the CLI finds broken links, links that start with `/`, and secrets such as API keys.
 - **GitHub login.** One Owner only, and no sign-up. The CLI logs in through the browser, the same as `gh auth login`.
 - **Admin page.** Manage Sites and CLI keys in the browser.
-- **MCP for AI apps.** An AI app such as Claude can upload and manage Sites, after your approval. See [mcp/README.md](mcp/README.md).
+- **MCP for AI apps.** An AI app such as Claude can read, upload, and manage Sites, after your approval. See [mcp/README.md](mcp/README.md).
 - **Small and simple.** One Go process, one SQLite file, and one Docker image. The MCP is a second image.
 
 ## The CLI
@@ -52,6 +53,19 @@ shelf config set --server https://files-admin.example.com   # your admin host
 shelf login                                                  # opens the browser
 shelf status
 ```
+
+### Download a Site
+
+```sh
+shelf files notes                 # list the files and sizes in a Site
+shelf files notes/img             # list the files in a folder of a Site
+shelf fetch notes                 # download the Site to ./notes
+shelf fetch notes/img ./pictures  # download a folder to ./pictures
+shelf fetch notes/index.html      # download one file to ./index.html
+```
+
+- `shelf fetch` works for all Sites: Public, Unlisted, Private, and Archived.
+- For one file, `shelf fetch` stops if that file already exists (it can write a new file into a folder that is not empty). For a folder, it stops if the target folder is not empty. Add `--force` to replace matching files while keeping other local files.
 
 ### Rules for uploads
 

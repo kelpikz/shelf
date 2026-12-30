@@ -6,6 +6,8 @@ Usage: shelf[EXE] <COMMAND>
 
 Commands:
   list       List Public, Unlisted, and Private Sites
+  files      List files in a Site or folder
+  fetch      Save a Site, folder, or file on this computer
   public     Make a Site Public
   unlisted   Make a Site Unlisted: open with the link, not on the Index page
   private    Make a Site Private

@@ -5,4 +5,5 @@ pub mod client;
 mod links;
 pub mod pack;
 mod secrets;
+pub mod unpack;
 pub mod util;

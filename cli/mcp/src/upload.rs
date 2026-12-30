@@ -20,13 +20,9 @@ use tokio::sync::Mutex;
 use crate::key::Shelf;
 use crate::tools::check_info;
 
-/// Held during a check or an upload: they share the small temp disk, and two
-/// uploads must not both find a new path free.
+/// Checks, uploads and fetches share the memory limit. Two uploads must
+/// not both find a new path free.
 pub(super) static ONE: Mutex<()> = Mutex::const_new(());
-
-// The same as in the server's checkName.
-const MAX_NAME: usize = 1024;
-const MAX_SLASHES: usize = 15;
 
 #[derive(Clone, Copy, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -188,7 +184,11 @@ fn run_checks(
         bail!("For kind \"file\", send exactly one file, with no folder in its name.");
     }
     for file in &files {
-        check_file_name(&file.name)?;
+        match kind {
+            Kind::File => checks::validate_relative_name(&file.name),
+            Kind::Folder => checks::validate_folder_upload_name(&file.name),
+        }
+        .with_context(|| format!("{:?} is not a valid file name.", file.name))?;
     }
     // As in the CLI, skipped files do not count. They never reach the disk.
     let mut skipped = BTreeSet::new();
@@ -205,12 +205,6 @@ fn run_checks(
     // Before the disk: many small files and folders can fill it.
     let mut folders = HashSet::new();
     for file in &files {
-        if file.name.matches('/').count() > MAX_SLASHES {
-            bail!(
-                "{:?} is in too many folders. The limit is {MAX_SLASHES}.",
-                file.name
-            );
-        }
         folders.extend(file.name.match_indices('/').map(|(i, _)| &file.name[..i]));
         if files.len() + folders.len() > limits.entries {
             bail!("More than {} files and folders.", limits.entries);
@@ -244,20 +238,6 @@ fn skipped_part(name: &str) -> Option<&str> {
         start = end;
     }
     None
-}
-
-/// The name comes from outside. It must stay in the temp folder on all systems.
-fn check_file_name(name: &str) -> Result<()> {
-    if name.len() > MAX_NAME {
-        bail!("A file name is longer than {MAX_NAME} bytes.");
-    }
-    let safe = name
-        .split('/')
-        .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', ':', '\0']));
-    if !safe {
-        bail!("{name:?} is not a valid file name. Use a name like \"css/site.css\".");
-    }
-    Ok(())
 }
 
 fn write(dir: &TempDir, file: &FileArg) -> Result<()> {
@@ -310,6 +290,7 @@ mod tests {
             "",
             ".",
             "x\0",
+            "x\u{0085}",
         ] {
             let got = run_checks(Kind::Folder, files(&[name]), &DEFAULT_LIMITS, false);
             assert!(
@@ -359,15 +340,21 @@ mod tests {
         // index.html, a/, a/b/, a/b/c: 4 entries.
         let got = run_checks(Kind::Folder, files(&["index.html", "a/b/c"]), &few, false);
         assert!(got.unwrap_err().to_string().contains("More than 3"));
+        let deep = format!("node_modules/{}x", "a/".repeat(checks::MAX_SLASHES));
         let skipped = [
             "index.html",
             "node_modules/a",
             "node_modules/b/c",
+            &deep,
             ".x",
             ".y",
         ];
         assert!(run_checks(Kind::Folder, files(&skipped), &few, false).is_ok());
-        for name in ["a".repeat(MAX_NAME + 1), "a/".repeat(MAX_SLASHES + 1) + "a"] {
+        for name in [
+            "a".repeat(checks::MAX_NAME + 1),
+            "a".repeat(checks::MAX_SEGMENT + 1),
+            "a/".repeat(checks::MAX_SLASHES + 1) + "a",
+        ] {
             assert!(run_checks(Kind::Folder, files(&[&name]), &DEFAULT_LIMITS, false).is_err());
         }
     }

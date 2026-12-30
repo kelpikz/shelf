@@ -11,6 +11,68 @@ use serde::Deserialize;
 use crate::util::size;
 use crate::{links, secrets};
 
+pub const MAX_NAME: usize = 1024;
+pub const MAX_SEGMENT: usize = 255;
+pub const MAX_SLASHES: usize = 15;
+
+/// A name inside a Site uses "/" on every system.
+pub fn validate_relative_name(name: &str) -> Result<()> {
+    validate_name(name, false)
+}
+
+/// A folder upload can contain dotfiles and node_modules. The caller skips
+/// them before writing any files. Their depth does not count, but traversal
+/// is invalid even in skipped names.
+pub fn validate_folder_upload_name(name: &str) -> Result<()> {
+    validate_name(name, name.split('/').any(is_skipped))
+}
+
+fn validate_name(name: &str, skipped: bool) -> Result<()> {
+    if name.len() > MAX_NAME
+        || (!skipped && name.matches('/').count() > MAX_SLASHES)
+        || name.contains(['\\', ':'])
+        || name.contains(char::is_control)
+        || name.split('/').any(|p| {
+            matches!(p, "" | "." | "..")
+                || p.len() > MAX_SEGMENT
+                || (!skipped && (p.starts_with('.') || p == "node_modules"))
+        })
+    {
+        bail!("Use a file or folder name like data/notes.txt inside the Site.");
+    }
+    Ok(())
+}
+
+/// Windows interprets these names as devices or removes the last characters.
+pub fn validate_local_name(name: &str) -> Result<()> {
+    validate_relative_name(name)?;
+    for part in name.split('/') {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap()
+            .trim_end_matches(' ')
+            .to_ascii_uppercase();
+        let device = matches!(
+            stem.as_str(),
+            "CON" | "NUL" | "PRN" | "AUX" | "CONIN$" | "CONOUT$"
+        ) || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n));
+        if device || part.ends_with(['.', ' ']) {
+            bail!("Cannot save {part:?} as a local file or folder.");
+        }
+    }
+    Ok(())
+}
+
+impl Limits {
+    pub fn download_timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.timeout_secs.saturating_add(60))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     File,

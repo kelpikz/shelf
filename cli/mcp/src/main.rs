@@ -1,4 +1,5 @@
 mod auth;
+mod fetch;
 mod key;
 #[cfg(test)]
 mod tests;
