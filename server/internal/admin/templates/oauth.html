@@ -4,7 +4,9 @@
   <section class="card login cli">
     <div class="brand">{{template "logo"}}<span>shelf</span><span class="tag">MCP</span></div>
     <h1>Approve this connection?</h1>
-    <p>Client: <strong>{{.Client}}</strong></p>
+    <p>App: <strong>{{.Client}}</strong></p>
+    <p>The access goes to {{if .OnComputer}}<strong>a program on your computer</strong>{{else}}<strong>{{.Host}}</strong>{{end}}.</p>
+    <p class="alert">The app chose its own name, and Shelf cannot check it. Make sure that you know where the access goes.</p>
     {{if .CanWrite}}
     <p>It can see all your Sites and read all their files, also the Private and Archived ones. It can also <strong>upload, change, and delete Sites</strong>.</p>
     {{else}}

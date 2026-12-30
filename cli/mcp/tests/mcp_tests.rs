@@ -4,14 +4,9 @@ use std::process::Command;
 fn mcp_reads_dotenv() {
     let dir = tempfile::tempdir().unwrap();
     // A bad address makes the command stop before it listens.
-    std::fs::write(
-        dir.path().join(".env"),
-        "OWNER_GITHUB_ID=1\nSHELF_MCP_BIND=bad\n",
-    )
-    .unwrap();
+    std::fs::write(dir.path().join(".env"), "SHELF_MCP_BIND=bad\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_shelf-mcp"))
         .current_dir(dir.path())
-        .env_remove("OWNER_GITHUB_ID")
         .env_remove("SHELF_MCP_BIND")
         .output()
         .unwrap();

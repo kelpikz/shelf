@@ -13,18 +13,16 @@ import (
 )
 
 type App struct {
-	OwnerEmail      string
-	OwnerGitHubID   int64
-	AdminURL        string // origin of the admin host, for the Origin check
-	FilesURL        string // origin of the Sites host, for the links to Sites
-	Provider        auth.Provider
-	Sessions        *auth.Sessions
-	CLI             *auth.CLI
-	Sites           *sites.Sites
-	OAuth           *auth.OAuth
-	MCPResource     string
-	MCPClientID     string
-	MCPRedirectURIs []string
+	OwnerEmail    string
+	OwnerGitHubID int64
+	AdminURL      string // origin of the admin host, for the Origin check
+	FilesURL      string // origin of the Sites host, for the links to Sites
+	Provider      auth.Provider
+	Sessions      *auth.Sessions
+	CLI           *auth.CLI
+	Sites         *sites.Sites
+	OAuth         *auth.OAuth
+	MCPResource   string
 
 	pages map[string]*template.Template
 }
@@ -54,6 +52,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /cli/keys/{id}/update", a.updateKey)
 	if a.mcpEnabled() {
 		mux.HandleFunc("GET /.well-known/oauth-authorization-server", a.oauthMetadata)
+		mux.HandleFunc("POST /oauth/register", a.oauthRegister)
 		mux.HandleFunc("GET /oauth/authorize", a.oauthAuthorize)
 		mux.HandleFunc("POST /oauth/authorize", a.oauthDecision)
 		mux.HandleFunc("POST /oauth/token", a.oauthToken)

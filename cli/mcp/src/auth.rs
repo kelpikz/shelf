@@ -5,18 +5,12 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use shelf_core::util::now;
 
-/// Base64 makes a file 4/3 larger, so this holds 10 MiB of files and some space.
-const DEFAULT_MAX_BODY: usize = 16 << 20;
-
 #[derive(Clone)]
 pub(super) struct Settings {
     pub resource: String,
     pub issuer: String,
-    pub owner: String,
     pub bind: SocketAddr,
     pub public_url: Url,
-    pub origins: Vec<String>,
-    pub max_body: usize, // one MCP request, with the files of an upload
 }
 
 impl Settings {
@@ -27,30 +21,14 @@ impl Settings {
             _ => {}
         }
         let read = |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.into());
-        let mut settings = Self::parse(
+        Self::parse(
             &read("SHELF_MCP_URL", "http://localhost:8081/mcp"),
             &read("SHELF_MCP_BIND", "127.0.0.1:8081"),
             &read("SHELF_URL", "http://localhost:8080"),
-            &read("OWNER_GITHUB_ID", ""),
-            &read("SHELF_MCP_ALLOWED_ORIGINS", ""),
-        )?;
-        if let Ok(raw) = std::env::var("SHELF_MCP_MAX_BODY_BYTES") {
-            settings.max_body = raw
-                .parse()
-                .ok()
-                .filter(|n| *n > 0)
-                .context("SHELF_MCP_MAX_BODY_BYTES must be a number above 0.")?;
-        }
-        Ok(settings)
+        )
     }
 
-    pub fn parse(
-        resource: &str,
-        bind: &str,
-        issuer: &str,
-        owner: &str,
-        origins: &str,
-    ) -> Result<Self> {
+    pub fn parse(resource: &str, bind: &str, issuer: &str) -> Result<Self> {
         let public_url = safe_url(resource)?;
         if public_url.path() != "/mcp" {
             bail!("SHELF_MCP_URL must end in /mcp.");
@@ -59,47 +37,34 @@ impl Settings {
         if issuer_url.path() != "/" {
             bail!("SHELF_URL must be only an origin.");
         }
-        if owner.parse::<u64>().ok().filter(|id| *id > 0).is_none() {
-            bail!("Set OWNER_GITHUB_ID to the Owner's numeric GitHub ID.");
-        }
         let bind: SocketAddr = bind
             .parse()
             .context("SHELF_MCP_BIND must be an IP address and port.")?;
         if public_url.scheme() == "http" && !bind.ip().is_loopback() {
             bail!("Local HTTP must bind to a loopback address.");
         }
-        let mut allowed = vec![public_url.origin().ascii_serialization()];
-        for origin in origins.split(',').filter(|s| !s.is_empty()) {
-            let url = safe_url(origin.trim())?;
-            if url.path() != "/" {
-                bail!("Allowed origins must not have a path.");
-            }
-            allowed.push(url.origin().ascii_serialization());
-        }
         Ok(Self {
             resource: public_url.to_string(),
             issuer: issuer_url.origin().ascii_serialization(),
-            owner: owner.into(),
             bind,
             public_url,
-            origins: allowed,
-            max_body: DEFAULT_MAX_BODY,
         })
     }
 
+    /// Shelf gives an identity only for a connection that the Owner approved.
     pub fn accepts(&self, identity: &Identity) -> bool {
         identity.iss == self.issuer
-            && identity.sub == self.owner
             && identity.aud == self.resource
             && identity.expires_at > now()
             && identity.has("shelf:read")
     }
 
     pub fn metadata_url(&self) -> String {
-        format!(
-            "{}/.well-known/oauth-protected-resource/mcp",
-            self.public_url.origin().ascii_serialization()
-        )
+        format!("{}/.well-known/oauth-protected-resource/mcp", self.origin())
+    }
+
+    pub fn origin(&self) -> String {
+        self.public_url.origin().ascii_serialization()
     }
 
     pub fn accepts_host(&self, host: &str) -> bool {

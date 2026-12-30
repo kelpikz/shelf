@@ -61,7 +61,7 @@ func newMCP(t *testing.T) *mcpTest {
 	t.Cleanup(fixture.Close)
 	m.url = fixture.URL
 	cfg := config.Config{OwnerEmail: owner, OwnerGitHubID: 1, AdminURL: m.url, FilesURL: filesURL, DataDir: dir,
-		MCPResourceURL: mcpResource, MCPClientID: "shelf-mcp", MCPRedirectURIs: []string{"https://client.example.com/callback"}}
+		MCPResourceURL: mcpResource}
 	m.h = New(cfg, fakeGitHub{}, m.sessions, m.cli, m.sites, auth.NewOAuth(db))
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -74,7 +74,7 @@ func newMCP(t *testing.T) *mcpTest {
 	cmd := exec.Command(binary)
 	cmd.Dir = t.TempDir() // no .env here
 	cmd.Env = append(os.Environ(), "SHELF_URL="+m.url, "SHELF_MCP_URL="+mcpResource, "SHELF_MCP_BIND="+bind,
-		"SHELF_MCP_KEY_FILE="+m.keyFile, "OWNER_GITHUB_ID=1", "SHELF_KEY=",
+		"SHELF_MCP_KEY_FILE="+m.keyFile,
 		"NO_PROXY=*", "no_proxy=*", "HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY=")
 	var logs bytes.Buffer
 	cmd.Stderr = &logs
@@ -122,9 +122,16 @@ func (m *mcpTest) connect(t *testing.T, scope string) string {
 		return resp
 	}
 	verifier, callback := strings.Repeat("v", 43), "https://client.example.com/callback"
+	registered, err := http.Post(m.url+"/oauth/register", "application/json", strings.NewReader(`{"client_name":"Test app","redirect_uris":["`+callback+`"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := decode[struct {
+		ID string `json:"client_id"`
+	}](t, registered).ID
 	sum := sha256.Sum256([]byte(verifier))
 	page := body(do("GET", "/oauth/authorize?"+url.Values{
-		"response_type": {"code"}, "client_id": {"shelf-mcp"}, "redirect_uri": {callback}, "resource": {mcpResource},
+		"response_type": {"code"}, "client_id": {client}, "redirect_uri": {callback}, "resource": {mcpResource},
 		"scope": {scope}, "code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])},
 	}.Encode(), nil, true))
 	found := regexp.MustCompile(`name="request" value="([^"]+)"`).FindStringSubmatch(page)
@@ -138,7 +145,7 @@ func (m *mcpTest) connect(t *testing.T, scope string) string {
 		t.Fatalf("approval: %d %v", resp.StatusCode, back)
 	}
 	tokens := decode[auth.OAuthTokens](t, do("POST", "/oauth/token", url.Values{
-		"grant_type": {"authorization_code"}, "client_id": {"shelf-mcp"}, "redirect_uri": {callback}, "resource": {mcpResource},
+		"grant_type": {"authorization_code"}, "client_id": {client}, "redirect_uri": {callback}, "resource": {mcpResource},
 		"code": {back.Query().Get("code")}, "code_verifier": {verifier},
 	}, false))
 	return tokens.AccessToken

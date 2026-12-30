@@ -13,7 +13,8 @@ chmod 600 .env
 
 Edit `.env` and replace the example Owner and GitHub values.
 Use the Owner's numeric GitHub ID and verified email address.
-Set both URLs to the public HTTPS addresses, with no path or trailing slash.
+Set `ADMIN_URL` and `FILES_URL` to the public HTTPS addresses, with no path or trailing slash.
+Set `MCP_RESOURCE_URL` to the public HTTPS address of the MCP, with `/mcp` at the end. See [The MCP for AI apps](#the-mcp-for-ai-apps).
 Set the GitHub OAuth app callback URL to:
 
 ```text
@@ -31,44 +32,47 @@ The named volume `shelf_data` holds SQLite and Site files.
 A new volume starts empty. The local `server/data` folder does not move into it.
 Run only one shelf container with this volume.
 
-## Build the image
+## Build the images
 
 ```sh
 docker compose config --quiet
-docker compose build --pull shelf
+docker compose build --pull
 ```
 
-The build includes the server, the `logout-all` recovery tool, and the `shelf-db` database tool.
-The Rust CLI stays on your computer. The MCP has its own image. See [The MCP for AI apps](#the-mcp-for-ai-apps).
+This builds two images: `shelf:local` and `shelf-mcp:local`.
+The first one includes the server, the `logout-all` recovery tool, and the `shelf-db` database tool.
+The Rust CLI stays on your computer.
 Build on a machine with the same CPU architecture as the droplet.
-If the 1 GB droplet cannot build the image, build it on another Linux Docker host:
+The Rust build of the MCP needs much memory. If the 1 GB droplet cannot build the images, build them on another Linux Docker host:
 
 ```sh
-docker compose build --pull shelf
-docker image save -o /tmp/shelf-image.tar shelf:local
+docker compose build --pull
+docker image save -o /tmp/shelf-images.tar shelf:local shelf-mcp:local
 ```
 
-Copy `/tmp/shelf-image.tar` to the droplet outside the repo, then load it:
+Copy `/tmp/shelf-images.tar` to the droplet outside the repo, then load it:
 
 ```sh
-docker image load -i /path/to/shelf-image.tar
+docker image load -i /path/to/shelf-images.tar
 ```
 
 Copy the Compose file and your private `.env` to the droplet too.
-The start command below uses the image you built or loaded.
+The start command below uses the images you built or loaded.
 
-## Create the container
+## Create the containers
 
-To create the container and volume without starting the server:
+To create the containers and volumes without starting them:
 
 ```sh
-docker compose create --no-build shelf
+docker compose create --no-build
 docker compose ps --all
 ```
 
 For a new local setup, copy `server/local.example.env` to `server/.env` and fill in the values.
-Keep your existing `server/.env` if it is already configured.
+Keep your existing `server/.env` if it is already configured. If it has no `MCP_RESOURCE_URL`, add `MCP_RESOURCE_URL=http://localhost:8081/mcp`.
 For local Docker use, add `--env-file server/.env` after `docker compose` in each command.
+Also add `shelf` at the end of the build, create, and start commands, because the MCP container needs an HTTPS address.
+To run the MCP locally, see [mcp/README.md](../mcp/README.md#test-the-mcp-locally).
 The local volume starts empty. It does not copy your existing development data.
 
 ## Connect your proxy
@@ -90,11 +94,11 @@ Disable automatic upload retries and preserve the server's cache headers.
 
 ## Start and check shelf
 
-These commands start the server. Run them when you are ready to deploy.
+These commands start the server and the MCP. Run them when you are ready to deploy.
 
 ```sh
-docker compose up -d --no-build shelf
-docker compose logs --tail=50 shelf
+docker compose up -d --no-build
+docker compose logs --tail=50
 curl --fail http://127.0.0.1:8080/healthz
 ```
 
@@ -112,35 +116,18 @@ If you use an existing volume, check its ownership before you start the containe
 
 ## The MCP for AI apps
 
-This part is optional. The MCP is a second container. It lets an AI app upload and manage Sites. See [mcp/README.md](../mcp/README.md) for the tools.
+The MCP is a second container, and it starts together with shelf. It lets an AI app upload and manage Sites. See [mcp/README.md](../mcp/README.md) for the tools.
 
 ### Set it up
 
 1. Make a DNS record for a third host, for example `files-mcp.ajitha.fyi`, and get its HTTPS certificate.
-2. Add these lines to `.env`:
+2. Set the address in `.env`:
 
    ```sh
    MCP_RESOURCE_URL=https://files-mcp.ajitha.fyi/mcp
-   MCP_REDIRECT_URIS=https://claude.ai/api/mcp/auth_callback,http://localhost:8123/callback
    ```
 
-   `MCP_REDIRECT_URIS` has the exact callback address of each AI app. Shelf refuses all others:
-
-   | App | Callback address |
-   |---|---|
-   | Claude (web, desktop, and mobile) | `https://claude.ai/api/mcp/auth_callback` |
-   | Claude Code | `http://localhost:8123/callback`, with the port that you choose |
-   | ChatGPT | The address on the settings page of the connector |
-
-3. Build the image. A 1 GB droplet does not have sufficient memory to build Rust code.
-   Build on your computer, then copy and load the image as in [Build the image](#build-the-image):
-
-   ```sh
-   docker build --pull -f Dockerfile.mcp -t shelf-mcp:local .
-   docker image save -o /tmp/shelf-mcp-image.tar shelf-mcp:local
-   ```
-
-4. Add the host to nginx. Put the `limit_req_zone` line in the `http` block:
+3. Add the host to nginx. Put the `limit_req_zone` line in the `http` block:
 
    ```nginx
    limit_req_zone $binary_remote_addr zone=shelf_mcp:1m rate=2r/s;
@@ -150,7 +137,7 @@ This part is optional. The MCP is a second container. It lets an AI app upload a
        server_name files-mcp.ajitha.fyi;
        # ssl_certificate and ssl_certificate_key: the same as for your other hosts
 
-       client_max_body_size 17m;       # above SHELF_MCP_MAX_BODY_BYTES (16 MiB)
+       client_max_body_size 17m;       # above the 16 MiB limit of the MCP
        location / {
            limit_req zone=shelf_mcp burst=20 nodelay;
            proxy_pass http://127.0.0.1:8081;
@@ -162,7 +149,7 @@ This part is optional. The MCP is a second container. It lets an AI app upload a
    }
    ```
 
-5. The login addresses are open to the internet. Limit their request rate on the **admin** host.
+4. The login addresses are open to the internet. Limit their request rate on the **admin** host.
    Put the first line in the `http` block, and the two `location` blocks in the `server` block of `files-admin.ajitha.fyi`:
 
    ```nginx
@@ -187,11 +174,11 @@ This part is optional. The MCP is a second container. It lets an AI app upload a
 
 ### Start and check it
 
-Start the two containers. shelf must start again to read the new settings:
+If you changed `.env`, start the containers again to read the new settings:
 
 ```sh
-docker compose --profile mcp up -d --no-build
-docker compose --profile mcp logs --tail=50 mcp
+docker compose up -d --no-build
+docker compose logs --tail=50 mcp
 curl --fail http://127.0.0.1:8081/healthz
 curl --fail https://files-mcp.ajitha.fyi/.well-known/oauth-protected-resource/mcp
 ```
@@ -204,19 +191,27 @@ curl --fail https://files-admin.ajitha.fyi/healthz
 
 ### Connect an AI app
 
-- **Claude:** add a custom connector with the URL `https://files-mcp.ajitha.fyi/mcp`. In the advanced settings, set the OAuth client ID to `shelf-mcp`. Leave the secret empty.
-- **Claude Code:**
+All apps use the same address: `https://files-mcp.ajitha.fyi/mcp`. The app registers itself in Shelf, so you do not need a client ID or a secret.
+
+- **Claude:** add a custom connector with the address.
+- **Claude Code:** run this command, then use `/mcp` to log in:
 
   ```sh
-  claude mcp add --transport http --client-id shelf-mcp --callback-port 8123 shelf https://files-mcp.ajitha.fyi/mcp
+  claude mcp add --transport http shelf https://files-mcp.ajitha.fyi/mcp
   ```
 
-  Then use `/mcp` to log in.
+- **ChatGPT, Gemini, and other apps:** find the page for a custom MCP server or a custom connector, and give it the address.
 
-Approve the connection on Shelf's page. Then ask the app: "Log in to Shelf". Open the address that it shows, and type the code.
+Shelf shows an approval page. Read where the access goes before you approve, because any app can call itself "Claude".
+Then ask the app: "Log in to Shelf". Open the address that it shows, and type the code.
+
+If the app says that Shelf does not know it, remove Shelf from the app and add it again.
+Shelf forgets an app that you do not approve in one day.
+
+An app that cannot register itself cannot connect.
 
 The key of the MCP is in the `shelf_mcp-data` volume. A redeploy keeps it. You do not need a backup of it.
-To stop only the MCP, run `docker compose --profile mcp stop mcp`. To cancel access, use the Admin page:
+To stop only the MCP, run `docker compose stop mcp`. To cancel access, use the Admin page:
 cancel the app under **MCP connections**, or the "Shelf MCP" key.
 
 ## Stop or update shelf
@@ -233,16 +228,18 @@ Docker Desktop stores local volumes in its Linux virtual machine. These volumes 
 To stop the server and keep its data:
 
 ```sh
-docker compose --profile mcp down
+docker compose down
 ```
 
 Do not add `--volumes` or `-v`. Those flags delete the database and all Site files.
 
-To update, build or load the new `shelf:local` image, then run:
+If your `.env` is from before the MCP, first add `MCP_RESOURCE_URL`. Without it, all `docker compose` commands stop with an error, and the running containers continue.
+
+To update, build or load the new images, then run:
 
 ```sh
-docker compose up -d --no-build shelf
-docker compose logs --tail=50 shelf
+docker compose up -d --no-build
+docker compose logs --tail=50
 ```
 
 Expect a short outage during the update.

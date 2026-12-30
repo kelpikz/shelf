@@ -34,7 +34,7 @@ The site is currently live at https://files.ajitha.fyi
 - **GitHub login.** One Owner only, and no sign-up. The CLI logs in through the browser, the same as `gh auth login`.
 - **Admin page.** Manage Sites and CLI keys in the browser.
 - **MCP for AI apps.** An AI app such as Claude can read, upload, and manage Sites, after your approval. See [mcp/README.md](mcp/README.md).
-- **Small and simple.** One Go process, one SQLite file, and one Docker image. The MCP is an optional second image.
+- **Small and simple.** One Go process, one SQLite file, and one Docker image. The MCP is a second image.
 
 ## The CLI
 
@@ -79,11 +79,11 @@ shelf fetch notes/index.html      # download one file to ./index.html
 
 ### Deploy
 
-The server runs as one Docker image with one data volume, behind your own HTTPS proxy. See [deploy/README.md](deploy/README.md) for the steps.
+The server and the MCP run as two Docker images, behind your own HTTPS proxy. Each one has its own data volume. See [deploy/README.md](deploy/README.md) for the steps.
 
 You need:
 
-- Two host names, one for the Sites and one for the Admin page.
+- Three host names: one for the Sites, one for the Admin page, and one for the MCP.
 - A [GitHub OAuth app](https://github.com/settings/developers) for the login.
 - The email address and the numeric GitHub ID of the Owner.
 

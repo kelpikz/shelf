@@ -20,7 +20,6 @@ const FINISH_WAIT: Duration = Duration::from_secs(20);
 pub(super) struct Shelf {
     server: String,
     key_file: PathBuf,
-    env_key: Option<String>,
     pending: Mutex<Option<LoginStart>>,
 }
 
@@ -33,11 +32,10 @@ struct KeyFile {
 }
 
 impl Shelf {
-    pub fn new(server: String, key_file: PathBuf, env_key: Option<String>) -> Self {
+    pub fn new(server: String, key_file: PathBuf) -> Self {
         Self {
             server,
             key_file,
-            env_key,
             pending: Mutex::new(None),
         }
     }
@@ -47,8 +45,7 @@ impl Shelf {
         let key_file = std::env::var_os("SHELF_MCP_KEY_FILE")
             .filter(|f| !f.is_empty())
             .map_or_else(|| ".shelf-mcp-key.json".into(), PathBuf::from);
-        let env_key = std::env::var("SHELF_KEY").ok().filter(|k| !k.is_empty());
-        Self::new(server, key_file, env_key)
+        Self::new(server, key_file)
     }
 
     pub fn client(&self) -> Result<Client> {
@@ -63,20 +60,12 @@ impl Shelf {
         Ok((self.client()?, key))
     }
 
-    /// SHELF_KEY, or the saved key. The same order as in the CLI.
     pub fn key(&self) -> Result<Option<String>> {
-        match &self.env_key {
-            Some(key) => Ok(Some(key.clone())),
-            None => Ok(self.saved()?.map(|k| k.key)),
-        }
+        Ok(self.saved()?.map(|k| k.key))
     }
 
     pub fn status(&self) -> Result<Value> {
-        let mut status = json!({
-            "server": self.server,
-            "logged_in": false,
-            "key_from_env": self.env_key.is_some(),
-        });
+        let mut status = json!({"server": self.server, "logged_in": false});
         let Some(key) = self.key()? else {
             return Ok(status);
         };
@@ -95,11 +84,6 @@ impl Shelf {
     }
 
     pub fn login(&self) -> Result<Value> {
-        if self.env_key.is_some() {
-            bail!(
-                "SHELF_KEY is set on the MCP server. Remove it there before you use shelf_login."
-            );
-        }
         let client = self.client()?;
         let mut pending = self.pending();
         // An open login keeps its code, so that a repeated call does not break it.
@@ -198,12 +182,6 @@ impl Shelf {
             }
             _ => {}
         }
-        if self.env_key.is_some() {
-            return Ok(json!({
-                "logged_in": false,
-                "message": "The key is cancelled. Remove SHELF_KEY from the MCP server.",
-            }));
-        }
         remove(&self.key_file).context("The key is cancelled, but its file remains.")?;
         Ok(json!({"logged_in": false, "message": "The key is cancelled."}))
     }
@@ -269,19 +247,16 @@ mod tests {
 
     const SERVER: &str = "https://shelf.example";
 
-    fn shelf(file: &str, env_key: Option<&str>) -> (tempfile::TempDir, Shelf) {
+    fn shelf(file: &str) -> (tempfile::TempDir, Shelf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("key.json");
         fs::write(&path, file).unwrap();
-        (
-            dir,
-            Shelf::new(SERVER.into(), path, env_key.map(Into::into)),
-        )
+        (dir, Shelf::new(SERVER.into(), path))
     }
 
     #[test]
     fn a_saved_key_is_only_for_its_server() {
-        let (_dir, mut shelf) = shelf("", None);
+        let (_dir, mut shelf) = shelf("");
         let key = SavedKey {
             key: "secret".into(),
             device_name: "d".into(),
@@ -295,21 +270,8 @@ mod tests {
 
     #[test]
     fn a_broken_key_file_is_not_quoted() {
-        let (_dir, shelf) = shelf("{\"server\": \"s\", \"key\": secret}", None);
+        let (_dir, shelf) = shelf("{\"server\": \"s\", \"key\": secret}");
         let error = format!("{:#}", shelf.key().unwrap_err());
         assert!(error.contains("not valid") && !error.contains("secret"));
-    }
-
-    #[test]
-    fn shelf_key_comes_first_and_stops_a_login() {
-        let (_dir, shelf) = shelf("", Some("from-env"));
-        assert_eq!(shelf.key().unwrap().as_deref(), Some("from-env"));
-        assert!(
-            shelf
-                .login()
-                .unwrap_err()
-                .to_string()
-                .contains("SHELF_KEY is set")
-        );
     }
 }

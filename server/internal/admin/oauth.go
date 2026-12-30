@@ -4,12 +4,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/kelpikz/shelf/server/internal/auth"
 )
@@ -37,9 +39,12 @@ func canWrite(scope string) bool {
 }
 
 func (a *App) loginContinuation(r *http.Request) string {
-	if c, err := r.Cookie(oauthNextCookie); err == nil {
-		if q, err := url.ParseQuery(c.Value); err == nil && a.validOAuthRequest(q) {
-			return "/oauth/authorize?" + q.Encode()
+	if c, err := r.Cookie(oauthNextCookie); err == nil && a.mcpEnabled() {
+		if q, err := url.ParseQuery(c.Value); err == nil {
+			client, err := a.OAuth.Client(r.Context(), q.Get("client_id"))
+			if err == nil && a.validOAuthRequest(client, q) {
+				return "/oauth/authorize?" + q.Encode()
+			}
 		}
 	}
 	return viewContinuation(r)
@@ -57,10 +62,29 @@ func oauthError(w http.ResponseWriter, status int, code string) {
 	oauthJSON(w, status, map[string]string{"error": code})
 }
 
+func oauthErrorText(w http.ResponseWriter, code, text string) {
+	oauthJSON(w, 400, map[string]string{"error": code, "error_description": text})
+}
+
+// oauthClient finds the app, and answers the request on an error.
+func (a *App) oauthClient(w http.ResponseWriter, r *http.Request, id string) (auth.OAuthClient, bool) {
+	client, err := a.OAuth.Client(r.Context(), id)
+	if errors.Is(err, auth.ErrOAuthClient) {
+		oauthErrorText(w, "invalid_client", "Shelf does not know this app. Remove Shelf from the app, then add it again.")
+		return client, false
+	}
+	if err != nil {
+		a.serverError(w, err)
+		return client, false
+	}
+	return client, true
+}
+
 func (a *App) oauthMetadata(w http.ResponseWriter, r *http.Request) {
 	oauthJSON(w, 200, map[string]any{
 		"issuer": a.AdminURL, "authorization_endpoint": a.AdminURL + "/oauth/authorize",
 		"token_endpoint": a.AdminURL + "/oauth/token", "revocation_endpoint": a.AdminURL + "/oauth/revoke",
+		"registration_endpoint":    a.AdminURL + "/oauth/register",
 		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"},
 		"revocation_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{scopeRead, scopeWrite},
@@ -89,11 +113,57 @@ func validOAuthSecret(s string, minLen, maxLen int) bool {
 	return true
 }
 
-func (a *App) validOAuthRequest(q url.Values) bool {
+// oauthRegister lets an app register itself (RFC 7591), so that it needs no
+// settings here. It has no login: the Owner approves each connection.
+func (a *App) oauthRegister(w http.ResponseWriter, r *http.Request) {
+	var app struct {
+		Name      string   `json:"client_name"`
+		Redirects []string `json:"redirect_uris"`
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	if err != nil || mediaType != "application/json" || readErr != nil || json.Unmarshal(body, &app) != nil {
+		oauthErrorText(w, "invalid_client_metadata", "Send a JSON object of 16 KB or less.")
+		return
+	}
+	unsafe := func(callback string) bool { return !auth.SafeCallback(callback) }
+	if len(app.Redirects) == 0 || len(app.Redirects) > 10 || slices.ContainsFunc(app.Redirects, unsafe) {
+		oauthErrorText(w, "invalid_redirect_uri", "Give 1 to 10 callbacks. Each one must use HTTPS, or HTTP on localhost, and must not have a query.")
+		return
+	}
+	client, err := a.OAuth.Register(r.Context(), oauthClientName(app.Name), app.Redirects)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	oauthJSON(w, 201, map[string]any{
+		"client_id": client.ID, "client_id_issued_at": a.OAuth.Now().Unix(),
+		"client_name": client.Name, "redirect_uris": client.RedirectURIs,
+		"grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"},
+		"token_endpoint_auth_method": "none", "scope": scopeRead + " " + scopeWrite,
+	})
+}
+
+// oauthClientName removes the characters that can hide or reorder text on the
+// approval page.
+func oauthClientName(raw string) string {
+	name := []rune(strings.TrimSpace(strings.Map(func(c rune) rune {
+		if unicode.IsPrint(c) {
+			return c
+		}
+		return -1
+	}, raw)))
+	if len(name) == 0 {
+		return "Unnamed app"
+	}
+	return string(name[:min(len(name), 80)])
+}
+
+func (a *App) validOAuthRequest(client auth.OAuthClient, q url.Values) bool {
 	challenge, err := base64.RawURLEncoding.DecodeString(q.Get("code_challenge"))
 	_, scopeOK := oauthScope(q.Get("scope"))
-	return uniqueValues(q) && q.Get("response_type") == "code" && q.Get("client_id") == a.MCPClientID &&
-		slices.Contains(a.MCPRedirectURIs, q.Get("redirect_uri")) && q.Get("resource") == a.MCPResource &&
+	return uniqueValues(q) && q.Get("response_type") == "code" &&
+		client.Allows(q.Get("redirect_uri")) && q.Get("resource") == a.MCPResource &&
 		scopeOK && q.Get("code_challenge_method") == "S256" && err == nil && len(challenge) == 32 && len(q.Get("code_challenge")) == 43 &&
 		len(q.Get("state")) <= 512
 }
@@ -104,7 +174,15 @@ func (a *App) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(r.URL.RawQuery) > 4096 || !a.validOAuthRequest(q) {
+	if err != nil || len(r.URL.RawQuery) > 4096 {
+		oauthError(w, 400, "invalid_request")
+		return
+	}
+	client, ok := a.oauthClient(w, r, q.Get("client_id"))
+	if !ok {
+		return
+	}
+	if !a.validOAuthRequest(client, q) {
 		oauthError(w, 400, "invalid_request")
 		return
 	}
@@ -116,7 +194,7 @@ func (a *App) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope, _ := oauthScope(q.Get("scope"))
-	id, err := a.OAuth.Start(r.Context(), auth.OAuthRequest{ClientID: q.Get("client_id"), RedirectURI: q.Get("redirect_uri"), Resource: q.Get("resource"), Scope: scope, State: q.Get("state"), Challenge: q.Get("code_challenge")})
+	id, err := a.OAuth.Start(r.Context(), auth.OAuthRequest{ClientID: client.ID, RedirectURI: q.Get("redirect_uri"), Resource: q.Get("resource"), Scope: scope, State: q.Get("state"), Challenge: q.Get("code_challenge")})
 	if err != nil {
 		a.serverError(w, err)
 		return
@@ -124,7 +202,12 @@ func (a *App) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 	// Keep the same-origin policy from securityHeaders. A no-referrer
 	// consent page makes browser form POSTs send Origin: null.
 	allowOAuthCallback(w, q.Get("redirect_uri"))
-	a.render(w, 200, "oauth.html", map[string]any{"Request": id, "Client": q.Get("client_id"), "Redirect": q.Get("redirect_uri"), "CSRF": sess.CSRF, "CanWrite": canWrite(scope)})
+	callback, _ := url.Parse(q.Get("redirect_uri"))
+	a.render(w, 200, "oauth.html", map[string]any{
+		"Request": id, "Client": client.Name,
+		"Host": callback.Host, "OnComputer": callback.Scheme == "http", "Redirect": q.Get("redirect_uri"),
+		"CSRF": sess.CSRF, "CanWrite": canWrite(scope),
+	})
 }
 
 func oauthForm(w http.ResponseWriter, r *http.Request) bool {
@@ -158,7 +241,11 @@ func (a *App) oauthDecision(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, err)
 		return
 	}
-	if pending.ClientID != a.MCPClientID || pending.Resource != a.MCPResource || !slices.Contains(a.MCPRedirectURIs, pending.RedirectURI) {
+	client, ok := a.oauthClient(w, r, pending.ClientID)
+	if !ok {
+		return
+	}
+	if pending.Resource != a.MCPResource || !client.Allows(pending.RedirectURI) {
 		oauthError(w, 400, "invalid_request")
 		return
 	}
@@ -193,7 +280,7 @@ func (a *App) oauthDecision(w http.ResponseWriter, r *http.Request) {
 }
 
 // Browsers can apply the consent page's form-action policy to a POST redirect.
-// Allow only the configured callback origin for this one approval page.
+// Allow only the checked callback origin for this one approval page.
 func allowOAuthCallback(w http.ResponseWriter, callback string) {
 	u, err := url.Parse(callback)
 	if err != nil {
@@ -209,8 +296,12 @@ func (a *App) oauthToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := r.PostForm
-	if f.Get("client_id") != a.MCPClientID || r.Header.Get("Authorization") != "" {
+	if r.Header.Get("Authorization") != "" {
 		oauthError(w, 400, "invalid_client")
+		return
+	}
+	client, ok := a.oauthClient(w, r, f.Get("client_id"))
+	if !ok {
 		return
 	}
 	if f.Get("resource") != a.MCPResource {
@@ -221,13 +312,13 @@ func (a *App) oauthToken(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch f.Get("grant_type") {
 	case "authorization_code":
-		if !validOAuthSecret(f.Get("code"), 43, 43) || !validOAuthSecret(f.Get("code_verifier"), 43, 128) || !slices.Contains(a.MCPRedirectURIs, f.Get("redirect_uri")) {
+		if !validOAuthSecret(f.Get("code"), 43, 43) || !validOAuthSecret(f.Get("code_verifier"), 43, 128) || !client.Allows(f.Get("redirect_uri")) {
 			oauthError(w, 400, "invalid_grant")
 			return
 		}
-		tokens, err = a.OAuth.Exchange(r.Context(), f.Get("code"), f.Get("client_id"), f.Get("redirect_uri"), f.Get("resource"), f.Get("code_verifier"))
+		tokens, err = a.OAuth.Exchange(r.Context(), f.Get("code"), client.ID, f.Get("redirect_uri"), f.Get("resource"), f.Get("code_verifier"))
 	case "refresh_token":
-		tokens, err = a.OAuth.Refresh(r.Context(), f.Get("refresh_token"), f.Get("client_id"), f.Get("resource"))
+		tokens, err = a.OAuth.Refresh(r.Context(), f.Get("refresh_token"), client.ID, f.Get("resource"))
 	default:
 		oauthError(w, 400, "unsupported_grant_type")
 		return
@@ -247,11 +338,15 @@ func (a *App) oauthRevoke(w http.ResponseWriter, r *http.Request) {
 	if !oauthForm(w, r) {
 		return
 	}
-	if r.PostForm.Get("client_id") != a.MCPClientID || r.Header.Get("Authorization") != "" {
+	if r.Header.Get("Authorization") != "" {
 		oauthError(w, 400, "invalid_client")
 		return
 	}
-	if err := a.OAuth.Revoke(r.Context(), r.PostForm.Get("token"), a.MCPClientID); err != nil {
+	client, ok := a.oauthClient(w, r, r.PostForm.Get("client_id"))
+	if !ok {
+		return
+	}
+	if err := a.OAuth.Revoke(r.Context(), r.PostForm.Get("token"), client.ID); err != nil {
 		a.serverError(w, err)
 		return
 	}

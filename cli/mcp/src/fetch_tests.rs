@@ -5,10 +5,23 @@ use super::*;
 use crate::fetch::{self, Budget, FetchArgs, FilesArgs};
 use support::*;
 
-fn tools(requests: Vec<(&'static str, Vec<u8>)>) -> (Tools, Server) {
+fn tools(requests: Vec<(&'static str, Vec<u8>)>) -> (Tools, (tempfile::TempDir, Server)) {
     let server = server(requests);
-    let shelf = Shelf::new(server.url.clone(), "unused".into(), Some("test".into()));
-    (Tools::new(Arc::new(shelf)), server)
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = dir.path().join("key.json");
+    std::fs::write(
+        &key_file,
+        json!({
+            "server": server.url,
+            "key": "test",
+            "device_name": "Shelf MCP",
+            "expires_at": 0,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let shelf = Shelf::new(server.url.clone(), key_file);
+    (Tools::new(Arc::new(shelf)), (dir, server))
 }
 
 fn read_only(open: &Arc<()>) -> Extension<Parts> {
