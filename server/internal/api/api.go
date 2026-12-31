@@ -63,6 +63,7 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("PATCH /api/v1/sites/{path}", write(a.updateSite))
 	mux.Handle("DELETE /api/v1/sites/{path}", write(a.deleteSite))
 	mux.Handle("PUT /api/v1/sites/{path}", write(a.uploadSite))
+	mux.Handle("PUT /api/v1/sites/{path}/files/{name...}", write(a.putFile))
 
 	mux.Handle("/api/v1/", read(notFound))
 	mux.HandleFunc("/", notFound)

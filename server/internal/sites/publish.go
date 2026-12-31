@@ -114,6 +114,12 @@ func (s *Sites) installSite(ctx context.Context, upload *stagedUpload, onlyNew b
 	if found && onlyNew {
 		return Site{}, ErrSiteExists
 	}
+	if err := ctx.Err(); err != nil {
+		return Site{}, err
+	}
+	// A cancel during the write can hide a commit, and discard would then
+	// remove the live files.
+	ctx = context.WithoutCancel(ctx)
 	now := s.Now().Unix()
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO sites (path, kind, file, folder, visibility, archived, created_at, updated_at, name)

@@ -192,8 +192,8 @@ func TestVisitorOpensPublicFolderSite(t *testing.T) {
 	if got := body(resp); resp.StatusCode != http.StatusOK || got != "<h1>Notes</h1>" {
 		t.Fatalf("/notes/: got %d %q", resp.StatusCode, got)
 	}
-	if cc := resp.Header.Get("Cache-Control"); cc != "" {
-		t.Errorf("public file has Cache-Control %q", cc)
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("public file has Cache-Control %q, want no-cache", cc)
 	}
 	if resp.Header.Get("Last-Modified") == "" {
 		t.Error("public file has no Last-Modified")
