@@ -64,10 +64,10 @@ static COMPILED: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
 
 /// "file:line: ..." for each match in the files. data[i] is the content of
 /// files[i].
-pub fn check(files: &[String], data: &[Vec<u8>]) -> Vec<String> {
+pub fn check(files: &[String], data: &[impl AsRef<[u8]>]) -> Vec<String> {
     let mut found = Vec::new();
     for (f, data) in files.iter().zip(data) {
-        for (line, rule) in find(data) {
+        for (line, rule) in find(data.as_ref()) {
             found.push(format!("{f}:{line}: this looks like {rule}."));
         }
     }

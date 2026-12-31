@@ -620,6 +620,135 @@ fn check_uses_the_server_limits_or_the_defaults() {
     );
 }
 
+fn put(server: &Server, source: &std::path::Path, args: &[&str]) -> Output {
+    server
+        .command()
+        .arg("put")
+        .arg(source)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn put_reply(visibility: &str, replaced: bool) -> Option<String> {
+    let site = json!({"path":"news", "kind":"folder", "file":"", "visibility":visibility,
+        "archived":false, "updated_at":1800000000, "url":"https://files.example.com/news/"});
+    reply(200, &json!({"site":site, "replaced":replaced}).to_string())
+}
+
+#[test]
+fn put_adds_a_file_and_a_folder_destination_keeps_the_local_name() {
+    let (_dir, source) = file("hello");
+    for (dest, name) in [
+        ("news/data/x.txt", "data/x.txt"),
+        ("news/data/", "data/notes.txt"),
+        ("news/", "notes.txt"),
+    ] {
+        let server = Server::new(vec![limits(), put_reply("public", false)]);
+        let result = put(&server, &source, &[dest]);
+        assert!(result.status.success(), "{}", output(&result));
+        let text = output(&result);
+        assert!(
+            text.contains(&format!("Created https://files.example.com/news/{name}\n")),
+            "{text}"
+        );
+        assert!(text.contains("Visibility: public"), "{text}");
+        assert!(!text.contains("cache"), "{text}");
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1].line,
+            format!("PUT /api/v1/sites/news/files/{name} HTTP/1.1\r\n")
+        );
+        assert!(requests[1].headers.contains("if-none-match: *\r\n"));
+        assert_eq!(requests[1].body, b"hello");
+    }
+}
+
+#[test]
+fn put_refuses_bad_arguments_without_a_request() {
+    let (dir, source) = file("hello");
+    let dotfile = dir.path().join(".env");
+    std::fs::write(&dotfile, "x").unwrap();
+    let server = Server::new(vec![]);
+    for (source, dest, message) in [
+        (source.as_path(), "news", "news/notes.txt"),
+        (&source, "news\\x.txt", "Use / between"),
+        (&dotfile, "news/data/x.txt", "dotfile"),
+        (dir.path(), "news/data/", "shelf upload"),
+        (&dir.path().join("missing"), "news/x", "Cannot open"),
+    ] {
+        let result = put(&server, source, &[dest, "--yes"]);
+        assert!(!result.status.success());
+        assert!(output(&result).contains(message), "{}", output(&result));
+    }
+    assert!(server.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn put_replaces_a_file_only_with_yes() {
+    let (_dir, source) = file("hello");
+    let server = Server::new(vec![
+        limits(),
+        reply(
+            412,
+            r#"{"error":{"code":"file_exists","message":"The file exists."}}"#,
+        ),
+    ]);
+    let result = put(&server, &source, &["news/x.txt"]);
+    assert!(!result.status.success());
+    let text = output(&result);
+    assert!(
+        text.contains("news/x.txt already exists. Add --yes to replace it."),
+        "{text}"
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+
+    for (visibility, cache_note) in [("unlisted", true), ("private", false)] {
+        let server = Server::new(vec![limits(), put_reply(visibility, true)]);
+        let result = put(&server, &source, &["news/x.txt", "--yes"]);
+        assert!(result.status.success(), "{}", output(&result));
+        let text = output(&result);
+        assert!(text.contains("Replaced https://"), "{text}");
+        assert_eq!(text.contains("cache"), cache_note, "{text}");
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[1].headers.contains("if-none-match"));
+    }
+}
+
+#[test]
+fn put_checks_stop_the_upload() {
+    let secret = format!("shelf_{}", "k".repeat(43));
+    for (contents, max, args, message) in [
+        (
+            "hello",
+            3,
+            &["news/x.txt", "--yes"][..],
+            "larger than 3 bytes",
+        ),
+        ("hello", 100, &["news/aux.txt", "--yes"], "not a valid file"),
+        ("hello", 100, &["news/a#b.txt"], "--yes"),
+        (&secret, 100, &["news/x.txt", "--yes"], "--allow-secrets"),
+    ] {
+        let (_dir, source) = file(contents);
+        let server = Server::new(vec![limits_with(max)]);
+        let result = put(&server, &source, args);
+        assert!(!result.status.success());
+        assert!(output(&result).contains(message), "{}", output(&result));
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+    }
+
+    let (_dir, source) = file(&secret);
+    let server = Server::new(vec![limits(), put_reply("private", false)]);
+    let result = put(
+        &server,
+        &source,
+        &["news/x.txt", "--yes", "--allow-secrets"],
+    );
+    assert!(result.status.success(), "{}", output(&result));
+}
+
 fn key_info() -> Option<String> {
     let in_30_days = SystemTime::now()
         .duration_since(UNIX_EPOCH)

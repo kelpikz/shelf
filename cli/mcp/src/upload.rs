@@ -49,7 +49,7 @@ enum Kind {
 
 #[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum Encoding {
+pub(super) enum Encoding {
     #[default]
     Text,
     /// For images and other binary files.
@@ -149,8 +149,15 @@ pub(super) fn upload(shelf: &Shelf, token: &str, args: UploadArgs) -> Result<Val
     up.data = Vec::new(); // free it before the upload
     let old = client.check_path(token, &args.path)?;
     if let Some(site) = old.as_ref().filter(|_| !args.replace) {
+        // The server refuses shelf_put_file on a file Site.
+        let one_file = match site.kind {
+            SiteKind::Folder => {
+                " To add or update one file without removing the rest, use shelf_put_file instead."
+            }
+            SiteKind::File => "",
+        };
         bail!(
-            "Nothing was uploaded. A Site is at this path: {}. To replace all its files, ask the Owner, then set replace to true. It is {}, and the new files will be too. Archived: {}.",
+            "Nothing was uploaded. A Site is at this path: {}.{one_file} To replace all its files, ask the Owner, then set replace to true. It is {}, and the new files will be too. Archived: {}.",
             site.url,
             site.visibility.as_str(),
             site.archived

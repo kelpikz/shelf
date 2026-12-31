@@ -21,6 +21,7 @@ Commands:
   set        Change a setting of this computer's key
   check      Run the Upload checks on a file or a folder. Sends no files
   upload     Upload a file or a folder to a Site
+  put        Add or replace one file in a folder Site. The other files stay
   config     Show or change the settings of this CLI, for example the server
   help       Print this message or the help of the given subcommand(s)
 
@@ -43,5 +44,19 @@ Options:
       --name <NAME>                Set the name of the Site
       --description <DESCRIPTION>  Set the description of the Site
   -h, --help                       Print help
+
+$ shelf put --help
+Add or replace one file in a folder Site. The other files stay
+
+Usage: shelf[EXE] put [OPTIONS] <LOCAL_FILE> <DEST>
+
+Arguments:
+  <LOCAL_FILE>  The local file
+  <DEST>        The Site and the file, for example news/data/today.json. End with / to keep the local name
+
+Options:
+      --yes            Accept warning and replacement prompts
+      --allow-secrets  Show found secrets as warnings, not errors
+  -h, --help           Print help
 
 ```
