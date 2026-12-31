@@ -18,7 +18,8 @@ const (
 	OAuthAccessPrefix = "shelf_mcp_"
 	OAuthAPIPrefix    = "shelf_api_"
 	RandomTokenLen    = 43
-	maxAPITokens      = 1024
+	// Bounds process memory; evicts the earliest-expiring entry for one Owner.
+	maxAPITokens = 1024
 )
 
 var ErrOAuthGrant = errors.New("invalid or expired OAuth grant")
@@ -67,8 +68,6 @@ type OAuthSession struct {
 
 type apiTokenRecord struct {
 	grantID   string
-	resource  string
-	scope     string
 	expiresAt int64
 }
 
@@ -231,27 +230,29 @@ func (o *OAuth) Refresh(ctx context.Context, token, client, resource string) (OA
 	return tokens, tx.Commit()
 }
 
+func (o *OAuth) checkAccess(ctx context.Context, token, resource string, now int64) (grantID string, grantExpires int64, s OAuthSession, err error) {
+	err = o.db.QueryRowContext(ctx,
+		`SELECT g.id,g.expires_at,g.scope,g.resource,t.expires_at FROM oauth_tokens t JOIN oauth_grants g ON g.id=t.grant_id WHERE t.token_hash=? AND t.kind='access' AND t.used=0 AND t.expires_at>? AND g.expires_at>? AND g.revoked=0 AND g.resource=?`,
+		hash(token), now, now, resource).Scan(&grantID, &grantExpires, &s.Scope, &s.Resource, &s.ExpiresAt)
+	return grantID, grantExpires, s, grantError(err)
+}
+
 func (o *OAuth) Check(ctx context.Context, token, resource string) (OAuthSession, error) {
-	var s OAuthSession
-	err := o.db.QueryRowContext(ctx, `SELECT g.scope,g.resource,t.expires_at FROM oauth_tokens t JOIN oauth_grants g ON g.id=t.grant_id WHERE t.token_hash=? AND t.kind='access' AND t.used=0 AND t.expires_at>? AND g.expires_at>? AND g.revoked=0 AND g.resource=?`, hash(token), o.Now().Unix(), o.Now().Unix(), resource).Scan(&s.Scope, &s.Resource, &s.ExpiresAt)
-	return s, grantError(err)
+	_, _, s, err := o.checkAccess(ctx, token, resource, o.Now().Unix())
+	return s, err
 }
 
 // ExchangeForAPI verifies an MCP access token and issues a short-lived API
 // credential kept only in process memory and bound to the same OAuth grant.
+// Expiry is capped by the grant (not the short access token) so an in-flight
+// upload can finish; CheckAPIToken re-checks the live grant on every API call.
 func (o *OAuth) ExchangeForAPI(ctx context.Context, accessToken, resource string) (OAuthSession, string, int64, error) {
 	now := o.Now().Unix()
-	var grantID string
-	var s OAuthSession
-	err := o.db.QueryRowContext(ctx, `SELECT g.id,g.scope,g.resource,t.expires_at FROM oauth_tokens t JOIN oauth_grants g ON g.id=t.grant_id WHERE t.token_hash=? AND t.kind='access' AND t.used=0 AND t.expires_at>? AND g.expires_at>? AND g.revoked=0 AND g.resource=?`, hash(accessToken), now, now, resource).Scan(&grantID, &s.Scope, &s.Resource, &s.ExpiresAt)
+	grantID, grantExpires, s, err := o.checkAccess(ctx, accessToken, resource, now)
 	if err != nil {
-		return OAuthSession{}, "", 0, grantError(err)
+		return OAuthSession{}, "", 0, err
 	}
-	ttl := o.ExchangeTTL
-	if ttl <= 0 {
-		ttl = 5 * time.Minute
-	}
-	apiExp := min(o.Now().Add(ttl).Unix(), s.ExpiresAt)
+	apiExp := min(o.Now().Add(o.ExchangeTTL).Unix(), grantExpires)
 	if apiExp <= now {
 		return OAuthSession{}, "", 0, ErrOAuthGrant
 	}
@@ -281,8 +282,6 @@ func (o *OAuth) ExchangeForAPI(ctx context.Context, accessToken, resource string
 	}
 	o.apiTokens[hash(apiToken)] = apiTokenRecord{
 		grantID:   grantID,
-		resource:  s.Resource,
-		scope:     s.Scope,
 		expiresAt: apiExp,
 	}
 	o.mu.Unlock()
@@ -304,7 +303,7 @@ func (o *OAuth) CheckAPIToken(ctx context.Context, token, resource string) (OAut
 		ok = false
 	}
 	o.mu.Unlock()
-	if !ok || rec.resource != resource {
+	if !ok {
 		return OAuthSession{}, ErrOAuthGrant
 	}
 	var scope, res string
@@ -317,9 +316,6 @@ func (o *OAuth) CheckAPIToken(ctx context.Context, token, resource string) (OAut
 	}
 	if err != nil {
 		return OAuthSession{}, err
-	}
-	if scope != rec.scope || res != rec.resource {
-		return OAuthSession{}, ErrOAuthGrant
 	}
 	return OAuthSession{Scope: scope, Resource: res, ExpiresAt: rec.expiresAt}, nil
 }

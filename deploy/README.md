@@ -14,7 +14,7 @@ chmod 600 .env
 Edit `.env` and replace the example Owner and GitHub values.
 Use the Owner's numeric GitHub ID and verified email address.
 Set `ADMIN_URL` and `FILES_URL` to the public HTTPS addresses, with no path or trailing slash.
-Set `MCP_RESOURCE_URL` to the public HTTPS address of the MCP, with `/mcp` at the end. See [The MCP for AI apps](#the-mcp-for-ai-apps).
+Set `MCP_RESOURCE_URL` to the public HTTPS address of the MCP, with `/mcp` at the end, and set `MCP_EXCHANGE_SECRET` to a random secret (`openssl rand -hex 32`). See [The MCP for AI apps](#the-mcp-for-ai-apps).
 Set the GitHub OAuth app callback URL to:
 
 ```text
@@ -69,7 +69,7 @@ docker compose ps --all
 ```
 
 For a new local setup, copy `server/local.example.env` to `server/.env` and fill in the values.
-Keep your existing `server/.env` if it is already configured. If it has no `MCP_RESOURCE_URL`, add `MCP_RESOURCE_URL=http://localhost:8081/mcp`.
+Keep your existing `server/.env` if it is already configured. If it has no `MCP_RESOURCE_URL`, add `MCP_RESOURCE_URL=http://localhost:8081/mcp` and `MCP_EXCHANGE_SECRET` (make one with `openssl rand -hex 32`).
 For local Docker use, add `--env-file server/.env` after `docker compose` in each command.
 Also add `shelf` at the end of the build, create, and start commands, because the MCP container needs an HTTPS address.
 To run the MCP locally, see [mcp/README.md](../mcp/README.md#test-the-mcp-locally).

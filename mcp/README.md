@@ -170,7 +170,7 @@ Reference: [Inspector CLI OAuth options](https://github.com/modelcontextprotocol
 8. The MCP strips the incoming `Authorization` header before running tools, checks the issuer, audience, scope, and expiry, and sends only the exchanged API credential to Shelf's `/api/v1/` Sites API. Every API call checks both the exchanged credential and the live OAuth grant in SQLite, and enforces `shelf:read` / `shelf:write`.
 
 Codes last one minute. Pending login requests last ten minutes.
-Access tokens last up to 15 minutes. Exchanged API credentials last up to 5 minutes (capped at the access token expiry) and clear if the Go server restarts. A grant lasts 30 days from the first exchange.
+Access tokens last up to 15 minutes. Exchanged API credentials last up to 5 minutes (capped at the grant expiry) and clear if the Go server restarts. A grant lasts 30 days from the first exchange.
 Refresh rotates the refresh token. It does not extend the grant's 30-day limit.
 Reuse of an old refresh token revokes the whole grant.
 Access, refresh, and exchanged API credentials all stop working immediately when the grant is revoked.
@@ -179,7 +179,7 @@ Only hashes of credentials are stored in SQLite or Go memory.
 The Rust process sends access tokens only to the configured Shelf issuer, over HTTPS or local loopback HTTP.
 It does not follow redirects or cache accepted tokens. If Shelf cannot check a token (or if the shared secret does not match), the MCP refuses the request with HTTP 503.
 Raw `shelf_mcp_...` tokens are rejected by `/api/v1/`, so an AI app cannot bypass the MCP and call the Sites API directly. Exchanged MCP credentials cannot access `/api/v1/cli/*` key routes.
-`/oauth/session` accepts only the token in the Authorization header. Browser cookies and CLI keys do not grant MCP access.
+`GET /oauth/session` accepts only the token in the Authorization header. `POST /oauth/session` also requires the `X-Shelf-MCP-Secret` header. Browser cookies and CLI keys do not grant MCP access.
 
 ### App registration
 

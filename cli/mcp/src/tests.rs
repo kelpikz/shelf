@@ -528,6 +528,18 @@ async fn shelf_check_propagates_401_but_falls_back_on_server_errors() {
 
     // 500 from /api/v1/limits still falls back to DEFAULT_LIMITS.
     limits_status.store(500, Ordering::SeqCst);
+    let resp = app.clone().oneshot(make_req()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = to_bytes(resp.into_body(), 32768).await.unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        result["result"]["structuredContent"]["limits_from"],
+        "defaults"
+    );
+
+    // A generic 403 (not code="insufficient_scope", e.g. proxy/firewall) must not
+    // be misreported as an OAuth insufficient_scope challenge.
+    limits_status.store(403, Ordering::SeqCst);
     let resp = app.oneshot(make_req()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = to_bytes(resp.into_body(), 32768).await.unwrap();

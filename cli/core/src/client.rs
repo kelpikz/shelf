@@ -640,10 +640,10 @@ pub fn is_unauthorized(err: &anyhow::Error) -> bool {
         .is_some_and(|e| e.status == 401)
 }
 
-/// True if the server refused the request for insufficient permissions.
-pub fn is_forbidden(err: &anyhow::Error) -> bool {
+/// True if the server refused the request because the connection lacks scope.
+pub fn is_insufficient_scope(err: &anyhow::Error) -> bool {
     err.downcast_ref::<ApiError>()
-        .is_some_and(|e| e.status == 403)
+        .is_some_and(|e| e.status == 403 && e.code == "insufficient_scope")
 }
 
 #[cfg(test)]

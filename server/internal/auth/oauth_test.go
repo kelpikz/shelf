@@ -249,7 +249,8 @@ func TestOAuthExchangeForAPIAndRevocation(t *testing.T) {
 		t.Fatal("revoked grant still accepted API token")
 	}
 
-	// Expiry is capped at both ExchangeTTL and the OAuth access token expiry.
+	// Expiry is bounded by ExchangeTTL, not the shorter remaining access token TTL,
+	// so an upload that starts just before access expiry can still finish.
 	_, tokens2 := issueOAuth(t, o)
 	_, apiToken2, _, err := o.ExchangeForAPI(ctx, tokens2.AccessToken, r.Resource)
 	if err != nil {
@@ -261,28 +262,53 @@ func TestOAuthExchangeForAPIAndRevocation(t *testing.T) {
 		t.Fatal("expired API token accepted")
 	}
 
-	// Remaining access token lifetime shorter than ExchangeTTL caps apiExp.
-	now = o.Now().Add(o.AccessTTL - o.ExchangeTTL - time.Minute)
+	// An exchange 2 seconds before access token expiry still gets the full ExchangeTTL.
+	now = o.Now().Add(o.AccessTTL - o.ExchangeTTL - 2*time.Second)
 	o.Now = func() time.Time { return now }
-	sess3, _, apiExp3, err := o.ExchangeForAPI(ctx, tokens2.AccessToken, r.Resource)
+	_, apiToken3, apiExp3, err := o.ExchangeForAPI(ctx, tokens2.AccessToken, r.Resource)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if apiExp3 != sess3.ExpiresAt {
-		t.Fatalf("apiExp %d != access expiry %d", apiExp3, sess3.ExpiresAt)
+	if apiExp3 != o.Now().Add(o.ExchangeTTL).Unix() {
+		t.Fatalf("apiExp %d != now+ExchangeTTL %d", apiExp3, o.Now().Add(o.ExchangeTTL).Unix())
+	}
+	// After the access token expires, the in-flight API token still works until ExchangeTTL.
+	now = o.Now().Add(10 * time.Second)
+	o.Now = func() time.Time { return now }
+	if _, err := o.CheckAPIToken(ctx, apiToken3, r.Resource); err != nil {
+		t.Fatalf("in-flight API token rejected early: %v", err)
 	}
 
-	// RevokeAll clears all in-memory exchanged API tokens.
-	_, tokens3 := issueOAuth(t, o)
-	_, apiToken3, _, err := o.ExchangeForAPI(ctx, tokens3.AccessToken, r.Resource)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := o.RevokeAll(ctx); err != nil {
+	// Revocation by a separate process (such as logout-all) that does not share
+	// o's in-memory map must still invalidate the API token via the SQLite check.
+	otherProcess := NewOAuth(o.db)
+	otherProcess.Now = o.Now
+	if _, err := otherProcess.RevokeAll(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := o.CheckAPIToken(ctx, apiToken3, r.Resource); !errors.Is(err, ErrOAuthGrant) {
-		t.Fatal("API token survived RevokeAll")
+		t.Fatal("API token survived out-of-process revocation")
+	}
+
+	// Exchange near grant expiry caps apiExp at the grant's expiry.
+	_, tokens4 := issueOAuth(t, o)
+	tokens4, err = o.Refresh(ctx, tokens4.RefreshToken, r.ClientID, r.Resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantEnd := o.Now().Add(o.GrantTTL)
+	now = grantEnd.Add(-10 * time.Second)
+	o.Now = func() time.Time { return now }
+	tokens4, err = o.Refresh(ctx, tokens4.RefreshToken, r.ClientID, r.Resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, apiExp4, err := o.ExchangeForAPI(ctx, tokens4.AccessToken, r.Resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if apiExp4 != grantEnd.Unix() {
+		t.Fatalf("apiExp %d != grantEnd %d", apiExp4, grantEnd.Unix())
 	}
 }
 

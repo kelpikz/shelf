@@ -211,11 +211,14 @@ async fn require_owner(
             }
         }
         Ok(None) => challenge(&state.config, Some("invalid_token")),
-        Err(_) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"authorization_unavailable"})),
-        )
-            .into_response(),
+        Err(e) => {
+            eprintln!("auth exchange failed: {e}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"authorization_unavailable"})),
+            )
+                .into_response()
+        }
     }
 }
 

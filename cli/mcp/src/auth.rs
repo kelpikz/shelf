@@ -211,11 +211,17 @@ pub(super) async fn verify(
         .await?;
     // 401 means the app's OAuth token is invalid, expired, or revoked.
     // 403 (bad MCP secret) and 5xx are server/config errors -> 503 to the app.
-    if response.status().as_u16() == 401 {
+    let status = response.status().as_u16();
+    if status == 401 {
         return Ok(None);
     }
+    if status == 403 {
+        bail!(
+            "Shelf refused the MCP secret (HTTP 403). Check that SHELF_MCP_SECRET matches MCP_EXCHANGE_SECRET."
+        );
+    }
     if !response.status().is_success() {
-        bail!("The authorization server is unavailable.");
+        bail!("The authorization server returned HTTP {status}.");
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {

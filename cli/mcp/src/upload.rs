@@ -105,7 +105,9 @@ pub(super) fn check(shelf: &Shelf, token: &str, args: CheckArgs) -> Result<Value
     let client = shelf.client()?;
     let (limits, from) = match client.limits(token) {
         Ok(limits) => (limits, "server"),
-        Err(e) if client::is_unauthorized(&e) || client::is_forbidden(&e) => return Err(e),
+        Err(e) if client::is_unauthorized(&e) || client::is_insufficient_scope(&e) => {
+            return Err(e);
+        }
         Err(_) => (DEFAULT_LIMITS, "defaults"),
     };
     let up = run_checks(args.kind, args.files, &limits, args.allow_secrets)?;

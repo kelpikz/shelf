@@ -417,7 +417,7 @@ impl Tools {
                 set_auth_failure(parts, AuthFailure::InvalidToken);
                 refused("Your Shelf login ended or was cancelled. Reconnect Shelf and try again.")
             }
-            Err(e) if client::is_forbidden(&e) => {
+            Err(e) if client::is_insufficient_scope(&e) => {
                 set_auth_failure(parts, AuthFailure::InsufficientScope);
                 refused(READ_ONLY_ERROR)
             }
