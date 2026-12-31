@@ -1,5 +1,6 @@
 mod auth;
 mod fetch;
+mod put;
 #[cfg(test)]
 mod tests;
 mod tools;

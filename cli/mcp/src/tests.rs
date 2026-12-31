@@ -235,6 +235,7 @@ async fn authenticated_client_can_discover_and_call_status_then_revocation_block
                     "shelf_info",
                     "shelf_list",
                     "shelf_list_files",
+                    "shelf_put_file",
                     "shelf_set_archived",
                     "shelf_set_info",
                     "shelf_set_visibility",

@@ -157,6 +157,21 @@ func TestFetchEmptyFolder(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("Content-Length") != "0" || body(resp) != "" {
 		t.Errorf("empty file: %d %v", resp.StatusCode, resp.Header)
 	}
+
+	// A new file keeps the empty folder, and cannot take its name.
+	if resp := ts.putFile("notes/files/a.txt", key, strings.NewReader("a")); resp.StatusCode != 200 {
+		t.Fatalf("put: %d %s", resp.StatusCode, body(resp))
+	}
+	for _, name := range []string{"empty", "Empty"} {
+		resp := ts.putFile("notes/files/"+name, key, strings.NewReader("x"))
+		if got := decode[apiError](t, resp).Error; resp.StatusCode != 409 || got.Code != "file_conflict" {
+			t.Errorf("put %s: %d %+v", name, resp.StatusCode, got)
+		}
+	}
+	resp = ts.api("GET", "/sites/notes/files?folder=empty", key, nil)
+	if got := body(resp); resp.StatusCode != 200 || !strings.Contains(got, `"files":[],"total":0`) {
+		t.Errorf("list after put: %d %s", resp.StatusCode, got)
+	}
 }
 
 func TestDownloadArchive(t *testing.T) {

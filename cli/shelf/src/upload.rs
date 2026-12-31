@@ -91,7 +91,7 @@ pub fn run(
     Ok(true)
 }
 
-fn confirm(question: &str, yes: bool) -> Result<bool> {
+pub fn confirm(question: &str, yes: bool) -> Result<bool> {
     confirm_with(
         question,
         yes,

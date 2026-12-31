@@ -43,7 +43,11 @@ fn validate_name(name: &str, skipped: bool) -> Result<()> {
     Ok(())
 }
 
-/// Windows interprets these names as devices or removes the last characters.
+/// Windows does not allow these characters in a file name.
+const WINDOWS_INVALID: [char; 6] = ['?', '*', '"', '<', '>', '|'];
+
+/// Windows also interprets some names as devices, and removes "." and " " at
+/// the end.
 pub fn validate_local_name(name: &str) -> Result<()> {
     validate_relative_name(name)?;
     for part in name.split('/') {
@@ -70,6 +74,11 @@ pub fn validate_local_name(name: &str) -> Result<()> {
 impl Limits {
     pub fn download_timeout(self) -> std::time::Duration {
         std::time::Duration::from_secs(self.timeout_secs.saturating_add(60))
+    }
+
+    /// One file is sent unpacked, so both byte limits apply to it.
+    pub fn max_file_bytes(self) -> u64 {
+        self.packed.min(self.bytes)
     }
 }
 
@@ -198,6 +207,64 @@ pub fn check(path: &Path, limits: &Limits, allow_secrets: bool) -> Result<Upload
         }
     }
     Ok(up)
+}
+
+/// The result of check_site_file.
+#[derive(Debug, Default)]
+pub struct SingleFileCheck {
+    pub warnings: Vec<String>,
+    pub errors: Vec<String>, // an error stops the upload
+}
+
+/// Checks one file for an existing folder Site. name is the name in the Site.
+/// No link check: the other files of the Site are not here.
+pub fn check_site_file(
+    name: &str,
+    data: &[u8],
+    limits: &Limits,
+    allow_secrets: bool,
+) -> SingleFileCheck {
+    let mut result = SingleFileCheck::default();
+    // The local rules too: shelf fetch must be able to save the file on Windows.
+    if let Err(e) = validate_local_name(name) {
+        result
+            .errors
+            .push(format!("{name:?} is not a valid file name. {e}"));
+    } else if name.contains(WINDOWS_INVALID) {
+        result.errors.push(format!(
+            "{name:?} is not a valid file name. Cannot save names with ? * \" < > | on Windows."
+        ));
+    } else if let Some(part) = name.split('/').find(|p| is_skipped(p)) {
+        // A later shelf upload of the whole folder would leave the file out.
+        result.errors.push(format!(
+            "{name:?} is not a valid file name. An upload skips {part:?}."
+        ));
+    }
+    let max = limits.max_file_bytes();
+    if data.len() as u64 > max {
+        result
+            .errors
+            .push(format!("The file is larger than {}.", size(max)));
+    }
+    if !result.errors.is_empty() {
+        return result;
+    }
+    // "?" is an error above.
+    if name.contains('#') {
+        result.warnings.push(format!(
+            "{name} has \"#\" in its name. A plain link to it breaks."
+        ));
+    }
+    for s in secrets::check(&[name.to_string()], &[data]) {
+        if allow_secrets {
+            result.warnings.push(s);
+        } else {
+            result
+                .errors
+                .push(format!("{s} If it is not a secret, add --allow-secrets."));
+        }
+    }
+    result
 }
 
 /// Adds the files under dir to up. prefix is dir relative to the root: "" or
@@ -401,6 +468,88 @@ mod tests {
         let allowed = check(dir.path(), &DEFAULT_LIMITS, true).unwrap();
         assert!(allowed.errors.is_empty());
         assert_eq!(allowed.warnings.len(), 1);
+    }
+
+    #[test]
+    fn site_file_name_must_be_safe_on_every_system() {
+        let errors = |name: &str| check_site_file(name, b"x", &DEFAULT_LIMITS, false).errors;
+        let deepest = "a/".repeat(MAX_SLASHES) + "a";
+        for name in ["x.json", "data/2026/x.json", &deepest] {
+            assert!(errors(name).is_empty(), "{name}");
+        }
+        for name in [
+            "",
+            "aux.json",
+            "data/a.",
+            ".env",
+            "data/.git/x",
+            "node_modules/x",
+            "__MACOSX/data.json",
+            "a/__MACOSX/b.json",
+            "../x",
+            "a//x",
+            "a\\x",
+            "C:x",
+            "a\nb",
+            &"a".repeat(MAX_SEGMENT + 1),
+            &("a/".repeat(MAX_SLASHES + 1) + "a"),
+            &format!("{0}/{0}/{0}/{0}/{0}", "a".repeat(MAX_SEGMENT)),
+        ] {
+            assert_eq!(errors(name).len(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn site_file_refuses_characters_that_windows_does_not_allow_without_breaking_unix_fetch() {
+        assert!(validate_local_name("a/b #1%.json").is_ok());
+        for c in ['?', '*', '"', '<', '>', '|'] {
+            for name in [format!("a{c}.json"), format!("a{c}b/x.json")] {
+                let errors = check_site_file(&name, b"x", &DEFAULT_LIMITS, false).errors;
+                assert_eq!(errors.len(), 1, "{name}");
+                // Existing Sites on Unix can still be fetched.
+                assert!(validate_local_name(&name).is_ok(), "{name}");
+                assert!(validate_relative_name(&name).is_ok(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn site_file_size_uses_the_smaller_byte_limit() {
+        for (packed, bytes) in [(3, 50), (50, 3)] {
+            let limits = Limits {
+                packed,
+                bytes,
+                ..DEFAULT_LIMITS
+            };
+            let errors = |data: &[u8]| check_site_file("x", data, &limits, false).errors;
+            assert!(errors(b"123").is_empty());
+            assert_eq!(errors(b"1234"), ["The file is larger than 3 bytes."]);
+        }
+    }
+
+    #[test]
+    fn site_file_warns_about_its_name_but_not_about_links() {
+        let html = b"<img src=\"/a.png\"><a href=\"missing.html\">x</a>";
+        for (name, warnings) in [("a/page.html", 0), ("a#1.html", 1)] {
+            let got = check_site_file(name, html, &DEFAULT_LIMITS, false);
+            assert_eq!(got.warnings.len(), warnings, "{name}");
+            assert!(got.errors.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_secret_stops_a_site_file_unless_allowed() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let data = format!("\n{token}");
+        let got = check_site_file("data/x.txt", data.as_bytes(), &DEFAULT_LIMITS, false);
+        assert_eq!(got.errors.len(), 1);
+        assert!(got.errors[0].starts_with("data/x.txt:2: "));
+        assert!(got.errors[0].contains("--allow-secrets"));
+        assert!(!got.errors[0].contains(&token));
+
+        let got = check_site_file("data/x.txt", data.as_bytes(), &DEFAULT_LIMITS, true);
+        assert!(got.errors.is_empty());
+        assert_eq!(got.warnings.len(), 1);
     }
 
     #[test]

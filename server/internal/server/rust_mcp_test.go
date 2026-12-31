@@ -264,7 +264,7 @@ func TestRustMCPAuthAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected CLI keys: %v %v", keys, err)
 	}
 
-	// Tool discovery exposes only the 11 retained tools.
+	// Tool discovery exposes only these 12 tools.
 	resp, raw := m.rpc(t, reader.tokens.AccessToken, "tools/list", map[string]any{})
 	if resp.StatusCode != 200 {
 		t.Fatalf("tools/list: %d %s", resp.StatusCode, raw)
@@ -289,6 +289,7 @@ func TestRustMCPAuthAndIsolation(t *testing.T) {
 		"shelf_info",
 		"shelf_list",
 		"shelf_list_files",
+		"shelf_put_file",
 		"shelf_set_archived",
 		"shelf_set_info",
 		"shelf_set_visibility",
@@ -642,4 +643,71 @@ func TestRustMCPFetch(t *testing.T) {
 	m.refused(t, reader, "shelf_fetch", obj{"path": "site", "file": "nope.txt"}, "File not found.")
 	m.refused(t, reader, "shelf_fetch", obj{"path": "site", "file": "docs"}, "is a folder")
 	m.refused(t, reader, "shelf_fetch", obj{"path": "site", "folder": "docs", "file": "index.html"}, "not both")
+}
+
+func TestRustMCPPut(t *testing.T) {
+	m := newMCP(t)
+	type obj = map[string]any
+	token := m.connect(t, "shelf:read shelf:write")
+	const index, day1, day2, photo = "<h1>héllo</h1>", "{\"day\":1}\r\n", `{"day":2}`, "\x89PNG\x00\xff\r\n"
+	m.publish(t, "news", map[string]string{"index.html": index})
+	m.publish(t, "one", map[string]string{"notes.txt": "one"})
+	before := m.setNews(t)
+
+	day := func(content string, replace bool) obj {
+		return obj{"path": "news", "file": "data/2026-12-31.json", "content": content, "replace": replace}
+	}
+	put := func(args obj, size int, replaced bool) {
+		t.Helper()
+		got := m.ok(t, token, "shelf_put_file", args)
+		site := got["site"].(obj)
+		if got["file"] != args["file"] || got["url"] != filesURL+"/news/"+args["file"].(string) || got["bytes"] != float64(size) ||
+			got["replaced"] != replaced || (got["note"] != nil) != replaced || site["path"] != "news" || site["name"] != before.Name || site["visibility"] != "public" {
+			t.Errorf("put %v: %v", args["file"], got)
+		}
+	}
+	put(day(day1, false), len(day1), false)
+	put(obj{"path": "news", "file": "img/a.png", "content": base64.StdEncoding.EncodeToString([]byte(photo)), "encoding": "base64"}, len(photo), false)
+	want := map[string]string{"index.html": index, "data/2026-12-31.json": day1, "img/a.png": photo}
+	m.checkNews(t, before, want)
+
+	// The refusals change no file.
+	added, _, _ := m.sites.Get(context.Background(), "news")
+	reader := m.connect(t, "shelf:read")
+	m.refused(t, token, "shelf_put_file", day(day2, false), "set replace to true")
+	m.callStatus(t, reader, "shelf_put_file", day(day2, true), http.StatusForbidden, "insufficient_scope")
+	m.refused(t, token, "shelf_put_file", obj{"path": "one", "file": "a.txt", "content": "a"}, "This Site is one file.")
+	m.refused(t, token, "shelf_put_file", obj{"path": "missing", "file": "a.txt", "content": "a"}, "No Site at this path.")
+	if now, _, _ := m.sites.Get(context.Background(), "news"); now.Version() != added.Version() {
+		t.Error("a refused file changed the Site")
+	}
+	m.checkNews(t, before, want)
+
+	put(day(day2, true), len(day2), true)
+	want["data/2026-12-31.json"] = day2
+	m.checkNews(t, before, want)
+
+	// The read tools see the added files.
+	sizes := map[string]int{}
+	for _, f := range m.ok(t, reader, "shelf_list_files", obj{"path": "news"})["files"].([]any) {
+		sizes[f.(obj)["name"].(string)] = int(f.(obj)["size"].(float64))
+	}
+	if !maps.Equal(sizes, map[string]int{"index.html": len(index), "data/2026-12-31.json": len(day2), "img/a.png": len(photo)}) {
+		t.Errorf("list: %v", sizes)
+	}
+	fetched := map[string]string{}
+	for _, f := range m.ok(t, reader, "shelf_fetch", obj{"path": "news", "include_binary": true})["files"].([]any) {
+		content := f.(obj)["content"].(string)
+		if f.(obj)["encoding"] == "base64" {
+			b, err := base64.StdEncoding.DecodeString(content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content = string(b)
+		}
+		fetched[f.(obj)["name"].(string)] = content
+	}
+	if !maps.Equal(fetched, want) {
+		t.Errorf("fetch: %q\nwant:  %q", fetched, want)
+	}
 }

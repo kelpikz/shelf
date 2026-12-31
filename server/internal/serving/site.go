@@ -11,6 +11,9 @@ import (
 // signed-in Owner sees a Private or Archived Site; others get the not-found page.
 func (s *Serving) authorizeSiteView(w http.ResponseWriter, r *http.Request, site sites.Site) bool {
 	if site.Visibility == sites.Public && !site.Archived {
+		// Revalidate each time, so a replaced file or a Visibility change
+		// takes effect at once.
+		w.Header().Set("Cache-Control", "no-cache")
 		return true
 	}
 	if site.Visibility == sites.Unlisted && !site.Archived {

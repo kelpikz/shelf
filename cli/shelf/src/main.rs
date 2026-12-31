@@ -3,6 +3,7 @@ mod fetch;
 mod keystore;
 mod login;
 mod manage;
+mod put;
 mod ui;
 mod upload;
 
@@ -116,6 +117,19 @@ enum Command {
         #[arg(long)]
         description: Option<String>,
     },
+    /// Add or replace one file in a folder Site. The other files stay.
+    Put {
+        /// The local file
+        local_file: PathBuf,
+        /// The Site and the file, for example news/data/today.json. End with / to keep the local name.
+        dest: String,
+        /// Accept warning and replacement prompts
+        #[arg(long)]
+        yes: bool,
+        /// Show found secrets as warnings, not errors
+        #[arg(long)]
+        allow_secrets: bool,
+    },
     /// Show or change the settings of this CLI, for example the server
     Config {
         #[command(subcommand)]
@@ -210,6 +224,12 @@ fn run(server: &str, command: Command) -> Result<()> {
             }
             Ok(())
         }
+        Command::Put {
+            local_file,
+            dest,
+            yes,
+            allow_secrets,
+        } => put::run(server, &local_file, &dest, yes, allow_secrets),
         Command::Config { .. } => unreachable!("handled in main"),
     }
 }

@@ -17,6 +17,7 @@ To host it, see [deploy/README.md](../deploy/README.md#the-mcp-for-ai-apps).
 | `shelf archive`, `unarchive` | `shelf_set_archived` | Write |
 | `shelf check` | `shelf_check` | Read |
 | `shelf upload` | `shelf_upload` | Write |
+| `shelf put` | `shelf_put_file` | Write |
 | `shelf delete` | `shelf_delete` | Write |
 | `shelf login`, `logout`, `set --name` | None. AI apps use OAuth login and need no CLI key. | |
 | `shelf config set`, `unset` | None. Set `SHELF_URL` on the MCP server. | |
@@ -32,12 +33,56 @@ Each app has its own OAuth connection, with no shared CLI key. If you cancel one
 ### Uploads
 
 - The app sends the contents of the files. The MCP cannot read files on your computer.
-- The CLI's Upload checks run on the files. Errors stop the upload. For warnings, the app must set `accept_warnings`.
+- The CLI's Upload checks run on the files. Errors stop the upload. If `shelf_upload` finds warnings, the app must set `accept_warnings`.
 - To replace a Site, the app must set `replace`. To delete a Site, it must send the path two times.
 - One request can have 16 MiB, which is approximately 12 MiB of images or other binary files. For larger Sites, use the CLI.
 
 These arguments stop mistakes. They do not prove that you said yes, because the app sets them itself.
 Keep the tool approvals of your AI app on for the write tools.
+
+### Add or replace one file
+
+`shelf_put_file` adds or replaces one file in an existing folder Site. It needs write access (`shelf:write`).
+
+| Argument | Default | Purpose |
+|---|---|---|
+| `path` | Required | The path of the Site, for example `news`. |
+| `file` | Required | The path of the file in the Site, for example `data/today.json`. |
+| `content` | Required | The contents of the file. |
+| `encoding` | `text` | `text`, or `base64` for binary files. |
+| `replace` | `false` | Set it to `true` to replace a file that exists. |
+| `allow_secrets` | `false` | Set it to `true` only if a found secret is not a real secret. |
+
+- `shelf_put_file` changes one file. All other files, the Visibility, the Archived state, the name, and the description stay the same.
+- `shelf_upload` replaces the whole Site. It deletes each file that is not in the request.
+- `shelf_put_file` checks the file name and looks for secrets. It does not check links or look for an `index.html`.
+- `shelf_put_file` has no `accept_warnings`. A warning, for example about a `#` in the file name, does not stop the upload. It is in `warnings` in the reply.
+
+### Daily routine recipe
+
+Use this when an AI app adds new data to a Site each day, for example to `news`:
+
+1. Upload the page one time with `shelf_upload`.
+2. Each day, send one dated file with `shelf_put_file`. Set `replace: true` from the first try.
+
+   ```json
+   {
+     "path": "news",
+     "file": "data/2026-12-31.json",
+     "content": "{\"items\": []}",
+     "replace": true
+   }
+   ```
+
+3. In the JavaScript of the page, try the file for today. If it does not exist, try earlier dates, up to a limit such as 7 days.
+
+A retry with `replace: true` is safe only if this routine is the only writer of that dated file, and the retry sends the same content. If another app or person can change the file, a retry can delete a newer edit.
+
+If the result of a write is unknown, check the file with `shelf_fetch` before you try again.
+
+Do not keep a list of the dates in a file such as `data/index.json`. The app must read that list and then write it, so two runs at the same time can lose a change.
+
+Do not use `shelf_upload` for the daily step. It replaces the whole Site, so the files of earlier days are deleted if they are not in the request.
 
 ### Read files
 

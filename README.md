@@ -27,6 +27,7 @@ The site is currently live at https://files.ajitha.fyi
 ## Features
 
 - **One command to upload.** Upload a file or a folder to a path. An upload to a path that is in use replaces the Site in one step.
+- **Change one file.** Add or replace one file in a folder Site. All other files stay.
 - **Public, Unlisted, and Private Sites.** A new Site is Private. Only the Owner can see it. When you make it Public, it shows on the Index page. When you make it Unlisted, anyone with the link can open it, but it is not on the Index page.
 - **Archive and delete.** Archive takes a Site offline but keeps its files. Delete removes it permanently.
 - **Download.** Get a copy of a Site, a folder in it, or one file back to your computer.
@@ -66,6 +67,22 @@ shelf fetch notes/index.html      # download one file to ./index.html
 
 - `shelf fetch` works for all Sites: Public, Unlisted, Private, and Archived.
 - For one file, `shelf fetch` stops if that file already exists (it can write a new file into a folder that is not empty). For a folder, it stops if the target folder is not empty. Add `--force` to replace matching files while keeping other local files.
+
+### Add or replace one file
+
+```sh
+shelf put <file> <site>/<file-path> [--yes] [--allow-secrets]
+
+shelf put style.css notes/css/style.css  # add or replace css/style.css in notes
+shelf put today.json news/data/          # a / at the end keeps the file name: data/today.json
+```
+
+- The Site must exist, and it must be a folder Site. `shelf put` keeps all other files, the Visibility, the Archived state, the name, and the description.
+- If the file is already in the Site, `shelf put` asks before it replaces the file. Without a terminal, for example in a script, it stops. Add `--yes` to replace the file and accept warnings without a question.
+- `shelf put` checks the file name and looks for secrets. If a found secret is not a real secret, add `--allow-secrets`. Then it is a warning, not an error.
+- It does not check links or look for an `index.html`, because it does not see the whole Site. It refuses local files that start with `.`, and links to them.
+
+**Warning:** `shelf upload` replaces the whole Site. It deletes the files in the Site that are not in your local folder. To change one file, use `shelf put`. To change many files, get the full Site with `shelf fetch` first.
 
 ### Rules for uploads
 

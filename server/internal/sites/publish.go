@@ -95,7 +95,7 @@ func (s *Sites) stageUpload(ctx context.Context, path string, kind Kind, tarGz i
 	return upload, nil
 }
 
-// discard removes the staged folder unless installSite put it live.
+// discard removes the staged folder unless commitStaged put it live.
 func (u *stagedUpload) discard() {
 	if !u.installed {
 		os.RemoveAll(u.dir)
@@ -114,21 +114,36 @@ func (s *Sites) installSite(ctx context.Context, upload *stagedUpload, onlyNew b
 	if found && onlyNew {
 		return Site{}, ErrSiteExists
 	}
-	now := s.Now().Unix()
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO sites (path, kind, file, folder, visibility, archived, created_at, updated_at, name)
-		 VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
-		 ON CONFLICT (path) DO UPDATE SET kind = excluded.kind, file = excluded.file,
-		   folder = excluded.folder, updated_at = excluded.updated_at`,
-		upload.path, upload.kind, upload.file, upload.folder, Private, now, now, upload.path)
-	if err != nil {
+	return s.commitStaged(ctx, upload, old.folder, func(ctx context.Context) error {
+		now := s.Now().Unix()
+		_, err := s.db.ExecContext(ctx,
+			`INSERT INTO sites (path, kind, file, folder, visibility, archived, created_at, updated_at, name)
+			 VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+			 ON CONFLICT (path) DO UPDATE SET kind = excluded.kind, file = excluded.file,
+			   folder = excluded.folder, updated_at = excluded.updated_at`,
+			upload.path, upload.kind, upload.file, upload.folder, Private, now, now, upload.path)
+		return err
+	})
+}
+
+// commitStaged runs write, which points the record to the staged folder, then
+// removes oldFolder ("" for a new Site). The caller holds s.mu. write must use
+// its own ctx: it has no cancel.
+func (s *Sites) commitStaged(ctx context.Context, staged *stagedUpload, oldFolder string, write func(context.Context) error) (Site, error) {
+	if err := ctx.Err(); err != nil {
+		return Site{}, err
+	}
+	// A cancel during the write can hide a commit, and discard would then
+	// remove the live files.
+	ctx = context.WithoutCancel(ctx)
+	if err := write(ctx); err != nil {
 		return Site{}, err
 	}
 	// Keep the installed files even if the following read fails.
-	upload.installed = true
-	if found {
-		s.removeFolder(old.folder)
+	staged.installed = true
+	if oldFolder != "" {
+		s.removeFolder(oldFolder)
 	}
-	site, _, err := s.Get(ctx, upload.path)
+	site, _, err := s.Get(ctx, staged.path)
 	return site, err
 }

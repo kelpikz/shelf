@@ -195,7 +195,24 @@ pub struct Site {
     pub description: String,
 }
 
+/// The reply to put_file.
+#[derive(Debug, Deserialize)]
+pub struct PutFileResult {
+    pub site: Site,
+    pub replaced: bool,
+}
+
 impl Site {
+    /// The URL of one file in a folder Site, percent-encoded.
+    pub fn file_url(&self, name: &str) -> Result<String> {
+        let mut url = Url::parse(&self.url).context("The Site URL is not valid.")?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("The Site URL is not valid."))?
+            .pop_if_empty()
+            .extend(name.split('/'));
+        Ok(url.into())
+    }
+
     fn validate(&self, path: &str) -> Result<()> {
         validate_path(path)?;
         let url = Url::parse(&self.url).context("The Site URL is not valid.")?;
@@ -547,6 +564,40 @@ impl Client {
         Ok(site)
     }
 
+    /// Adds one file to a folder Site. Without replace, the server refuses
+    /// with file_exists if the file is there. timeout_secs is as in upload.
+    pub fn put_file(
+        &self,
+        key: &str,
+        path: &str,
+        name: &str,
+        data: Vec<u8>,
+        timeout_secs: u64,
+        replace: bool,
+    ) -> Result<PutFileResult> {
+        validate_relative_name(name)?;
+        let mut url = self.files_url(path, "files", None)?;
+        url.path_segments_mut().unwrap().extend(name.split('/'));
+        let mut req = self.http.put(url);
+        if !replace {
+            req = req.header("If-None-Match", "*");
+        }
+        let resp = req
+            .bearer_auth(key)
+            .header("Content-Type", "application/octet-stream")
+            .timeout(Duration::from_secs(timeout_secs.saturating_add(60)))
+            .body(data)
+            .send()
+            .context(UNKNOWN_UPLOAD)?;
+        let resp = checked_write_response(resp, 200, UNKNOWN_UPLOAD)?;
+        let result: PutFileResult = resp.json().context(UNKNOWN_UPLOAD)?;
+        result.site.validate(path).context(UNKNOWN_UPLOAD)?;
+        if result.site.kind != SiteKind::Folder {
+            bail!(UNKNOWN_UPLOAD);
+        }
+        Ok(result)
+    }
+
     fn send(
         &self,
         method: Method,
@@ -638,6 +689,13 @@ fn checked_response(resp: Response) -> Result<Response> {
 pub fn is_unauthorized(err: &anyhow::Error) -> bool {
     err.downcast_ref::<ApiError>()
         .is_some_and(|e| e.status == 401)
+}
+
+/// True if the server answered with this HTTP status and this error code. The
+/// code alone is not enough: after a 5xx or a 408, a write result is unknown.
+pub fn is_api_error(err: &anyhow::Error, status: u16, code: &str) -> bool {
+    err.downcast_ref::<ApiError>()
+        .is_some_and(|e| e.status == status && e.code == code)
 }
 
 /// True if the server refused the request because the connection lacks scope.

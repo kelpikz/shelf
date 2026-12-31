@@ -33,9 +33,10 @@ func (a *API) readUploadRequest(w http.ResponseWriter, r *http.Request) (sites.K
 	return sites.Kind(query[0]), true
 }
 
-// limitUploadRequest bounds the body and read time. The caller must cancel
-// the returned context after publishing. Setup failures cancel it here.
-func (a *API) limitUploadRequest(w http.ResponseWriter, r *http.Request) (*http.Request, context.CancelFunc, error) {
+// limitUploadRequest bounds the body to maxBody bytes, and the read time. The
+// caller must cancel the returned context after publishing. Setup failures
+// cancel it here.
+func (a *API) limitUploadRequest(w http.ResponseWriter, r *http.Request, maxBody int64) (*http.Request, context.CancelFunc, error) {
 	deadline := time.Now().Add(a.UploadTimeout)
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	// A context deadline alone cannot interrupt a blocked request-body read.
@@ -50,6 +51,6 @@ func (a *API) limitUploadRequest(w http.ResponseWriter, r *http.Request) (*http.
 		return nil, nil, err
 	}
 	r = r.WithContext(ctx)
-	r.Body = http.MaxBytesReader(w, r.Body, a.Sites.MaxUpload)
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	return r, cancel, nil
 }

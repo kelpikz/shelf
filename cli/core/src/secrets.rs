@@ -62,28 +62,44 @@ static COMPILED: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The limits of one report, for all the files together.
+const MAX_MATCHES: usize = 20;
+const MAX_REPORT_BYTES: usize = 8 * 1024;
+
 /// "file:line: ..." for each match in the files. data[i] is the content of
-/// files[i].
-pub fn check(files: &[String], data: &[Vec<u8>]) -> Vec<String> {
+/// files[i]. Stops at the first match over a limit and adds one last line.
+pub fn check(files: &[String], data: &[impl AsRef<[u8]>]) -> Vec<String> {
     let mut found = Vec::new();
+    let mut bytes = 0;
     for (f, data) in files.iter().zip(data) {
-        for (line, rule) in find(data) {
-            found.push(format!("{f}:{line}: this looks like {rule}."));
+        for (line, rule) in find(data.as_ref()) {
+            let text = format!("{f}:{line}: this looks like {rule}.");
+            bytes += text.len();
+            if found.len() == MAX_MATCHES || bytes > MAX_REPORT_BYTES {
+                found.push("More secret matches were omitted.".into());
+                return found;
+            }
+            found.push(text);
         }
     }
     found
 }
 
-/// (line, rule name) for each match, in the order of the rules.
-fn find(data: &[u8]) -> Vec<(usize, &'static str)> {
-    let mut found = Vec::new();
-    for (name, re) in COMPILED.iter() {
-        for m in re.find_iter(data) {
-            let line = data[..m.start()].iter().filter(|&&b| b == b'\n').count() + 1;
-            found.push((line, *name));
-        }
-    }
-    found
+/// (line, rule name) for each match, in the order of the rules. Lazy, so the
+/// scan stops when the caller does.
+fn find(data: &[u8]) -> impl Iterator<Item = (usize, &'static str)> {
+    COMPILED.iter().flat_map(move |(name, re)| {
+        let (mut last, mut line) = (0, 1);
+        re.find_iter(data).map(move |m| {
+            // Count from the last match only, so a rule reads the data once.
+            line += data[last..m.start()]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count();
+            last = m.start();
+            (line, *name)
+        })
+    })
 }
 
 #[cfg(test)]
@@ -128,7 +144,8 @@ mod tests {
         ];
         for (rule, value) in hits {
             let text = format!("x\nconst k = \"{value}\";\n");
-            assert_eq!(find(text.as_bytes()), [(2, rule)], "{rule}");
+            let found: Vec<_> = find(text.as_bytes()).collect();
+            assert_eq!(found, [(2, rule)], "{rule}");
         }
     }
 
@@ -143,7 +160,50 @@ mod tests {
             "shelf_upload_button".to_string(),
         ];
         for value in misses {
-            assert!(find(value.as_bytes()).is_empty(), "{value}");
+            assert!(find(value.as_bytes()).next().is_none(), "{value}");
         }
+    }
+
+    #[test]
+    fn check_gives_the_line_of_each_match() {
+        let github = format!("ghp_{}", "a".repeat(36));
+        let aws = format!("AKIA{}", "Q".repeat(16));
+        // Two matches on one line, and a second rule that starts at line 1 again.
+        let text = format!("{github} {github}\n{aws}\n\n{github}\n");
+        assert_eq!(
+            check(&["a".into(), "b".into()], &[text, github]),
+            [
+                "a:2: this looks like an AWS access key.",
+                "a:1: this looks like a GitHub token.",
+                "a:1: this looks like a GitHub token.",
+                "a:4: this looks like a GitHub token.",
+                "b:1: this looks like a GitHub token.",
+            ]
+        );
+    }
+
+    #[test]
+    fn check_limits_the_report() {
+        const OMITTED: &str = "More secret matches were omitted.";
+        let lines = |n| format!("ghp_{}\n", "a".repeat(36)).repeat(n);
+
+        let found = check(&["a".into()], &[lines(20)]);
+        assert_eq!(found.len(), 20);
+        assert!(found[19].starts_with("a:20: "));
+
+        // The limit is for all the files, not for each file.
+        for data in [vec![lines(500)], vec![lines(20), lines(1)]] {
+            let names = vec!["a".to_string(); data.len()];
+            let found = check(&names, &data);
+            assert_eq!(found.len(), 21);
+            assert!(found[19].starts_with("a:20: "));
+            assert_eq!(found[20], OMITTED);
+        }
+
+        // Long file names reach the byte limit first.
+        let found = check(&["a".repeat(1024)], &[lines(500)]);
+        assert!(found.len() > 1 && found.len() < 21, "{}", found.len());
+        assert!(found.concat().len() <= 8 * 1024 + OMITTED.len());
+        assert_eq!(found.last().unwrap(), OMITTED);
     }
 }
