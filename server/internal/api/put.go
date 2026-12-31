@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strings"
 
 	"github.com/kelpikz/shelf/server/internal/sites"
 )
@@ -16,7 +17,7 @@ func (a *API) putFile(w http.ResponseWriter, r *http.Request) {
 	if !a.checkPutRequest(w, r) {
 		return
 	}
-	r, cancel, err := a.limitUploadRequest(w, r)
+	r, cancel, err := a.limitUploadRequest(w, r, a.Sites.MaxFile())
 	if err != nil {
 		serverError(w, err)
 		return
@@ -24,7 +25,7 @@ func (a *API) putFile(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	put := a.Sites.PutFile
-	if r.Header.Get("If-None-Match") == "*" { // the client did not agree to replace a file
+	if r.Header.Get("If-None-Match") != "" { // "*": the client did not agree to replace a file
 		put = a.Sites.PutNewFile
 	}
 	site, replaced, err := put(r.Context(), r.PathValue("path"), r.PathValue("name"), r.Body)
@@ -52,7 +53,21 @@ func (a *API) checkPutRequest(w http.ResponseWriter, r *http.Request) bool {
 		writeError(w, http.StatusUnsupportedMediaType, "bad_request", "Send the file without Content-Encoding.")
 		return false
 	}
-	if r.ContentLength > a.Sites.MaxUpload {
+	// To ignore these headers could replace a file that the client wants to
+	// keep, or store a part as the whole file.
+	if len(r.Header.Values("Content-Range")) > 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "Send the whole file without Content-Range.")
+		return false
+	}
+	if len(r.Header.Values("If-Match")) > 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "If-Match is not supported.")
+		return false
+	}
+	if vals := r.Header.Values("If-None-Match"); len(vals) > 0 && (len(vals) != 1 || strings.TrimSpace(vals[0]) != "*") {
+		writeError(w, http.StatusBadRequest, "bad_request", "Only If-None-Match: * is supported.")
+		return false
+	}
+	if r.ContentLength > a.Sites.MaxFile() {
 		putError(w, sites.ErrUploadTooLarge)
 		return false
 	}

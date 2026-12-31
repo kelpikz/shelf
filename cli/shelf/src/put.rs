@@ -83,6 +83,14 @@ fn check_source(source: &Path) -> Result<&str> {
         source.display()
     );
     ensure!(meta.is_file(), "{} is not a file.", source.display());
+    let target =
+        fs::canonicalize(source).with_context(|| format!("Cannot open {}", source.display()))?;
+    check_names(source, &target)
+}
+
+/// target is source with its links resolved: a link to a dotfile is refused
+/// too.
+fn check_names<'a>(source: &'a Path, target: &Path) -> Result<&'a str> {
     let name = source
         .file_name()
         .and_then(|n| n.to_str())
@@ -90,6 +98,11 @@ fn check_source(source: &Path) -> Result<&str> {
     ensure!(
         !name.starts_with('.'),
         "{name} is a dotfile. Dotfiles are not uploaded."
+    );
+    let target = target.file_name().unwrap_or_default().to_string_lossy();
+    ensure!(
+        !target.starts_with('.'),
+        "{name} is a link to {target}, a dotfile. Dotfiles are not uploaded."
     );
     Ok(name)
 }
@@ -133,7 +146,7 @@ fn send<T>(
         return put(data, true).map(Some);
     }
     match put(data.clone(), false) {
-        Err(e) if is_api_error(&e, "file_exists") => {
+        Err(e) if is_api_error(&e, 412, "file_exists") => {
             if ask()? {
                 put(data, true).map(Some)
             } else {
@@ -169,6 +182,20 @@ mod tests {
     }
 
     #[test]
+    fn a_dotfile_is_refused_also_through_a_link() {
+        let check = |source, target| check_names(Path::new(source), Path::new(target));
+        assert_eq!(check("in/a.txt", "/x/.git/a.txt").unwrap(), "a.txt");
+        for (source, target) in [
+            ("in/.env", "/x/.env"),
+            ("config.txt", "/x/.env"),
+            (".env", "/x/config.txt"),
+        ] {
+            let err = check(source, target).unwrap_err().to_string();
+            assert!(err.contains("dotfile"), "{err}");
+        }
+    }
+
+    #[test]
     fn the_read_stops_after_the_limit() {
         assert_eq!(read_limited(io::repeat(1), 3).unwrap().len(), 4);
         assert_eq!(read_limited(&b"ab"[..], 3).unwrap(), b"ab");
@@ -176,15 +203,17 @@ mod tests {
 
     #[test]
     fn an_existing_file_is_replaced_only_after_a_yes() {
-        let api_error = |code: &str| ApiError {
-            status: 412,
+        let api_error = |status, code: &str| ApiError {
+            status,
             code: code.into(),
             message: "refused".into(),
         };
-        for (code, answer, expected, sent) in [
-            ("file_exists", true, Some(Some(())), &[false, true][..]),
-            ("file_exists", false, Some(None), &[false]),
-            ("not_a_folder", true, None, &[false]),
+        for (status, code, answer, expected, sent) in [
+            (412, "file_exists", true, Some(Some(())), &[false, true][..]),
+            (412, "file_exists", false, Some(None), &[false]),
+            (409, "not_a_folder", true, None, &[false]),
+            (500, "file_exists", true, None, &[false]),
+            (408, "file_exists", true, None, &[false]),
         ] {
             let calls = RefCell::new(vec![]);
             let put = |data: Vec<u8>, replace| {
@@ -193,7 +222,7 @@ mod tests {
                 if replace {
                     Ok(())
                 } else {
-                    Err(api_error(code).into())
+                    Err(api_error(status, code).into())
                 }
             };
             let got = send(b"x".to_vec(), false, put, || Ok(answer)).ok();

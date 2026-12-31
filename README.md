@@ -80,7 +80,7 @@ shelf put today.json news/data/          # a / at the end keeps the file name: d
 - The Site must exist, and it must be a folder Site. `shelf put` keeps all other files, the Visibility, the Archived state, the name, and the description.
 - If the file is already in the Site, `shelf put` asks before it replaces the file. Without a terminal, for example in a script, it stops. Add `--yes` to replace the file and accept warnings without a question.
 - `shelf put` checks the file name and looks for secrets. If a found secret is not a real secret, add `--allow-secrets`. Then it is a warning, not an error.
-- It does not check links or look for an `index.html`, because it does not see the whole Site. It refuses local files that start with `.`.
+- It does not check links or look for an `index.html`, because it does not see the whole Site. It refuses local files that start with `.`, and links to them.
 
 **Warning:** `shelf upload` replaces the whole Site. It deletes the files in the Site that are not in your local folder. To change one file, use `shelf put`. To change many files, get the full Site with `shelf fetch` first.
 

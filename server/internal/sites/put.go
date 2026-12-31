@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -22,6 +23,10 @@ var (
 // stagedFile is the name of the new file until it gets its real name.
 // checkName refuses dotfiles, so no file of a Site has this name.
 const stagedFile = ".upload"
+
+// MaxFile is the limit in bytes for the body of PutFile. checkStorage
+// reserves only MaxUnpacked, so a larger MaxUpload does not apply.
+func (s *Sites) MaxFile() int64 { return min(s.MaxUpload, s.MaxUnpacked) }
 
 // PutFile adds one file to the folder Site at path, or replaces it. It
 // reports if it replaced a file. All other files and settings stay the same.
@@ -93,7 +98,7 @@ func (s *Sites) writeStaged(ctx context.Context, dir string, body io.Reader) (in
 	if err != nil {
 		return 0, err
 	}
-	size, err := io.Copy(f, &limitReader{r: contextReader{ctx, body}, n: s.MaxUpload, err: ErrUploadTooLarge})
+	size, err := io.Copy(f, &limitReader{r: contextReader{ctx, body}, n: s.MaxFile(), err: ErrUploadTooLarge})
 	if err == nil {
 		err = f.Sync()
 	}
@@ -116,77 +121,119 @@ func (s *Sites) installFile(ctx context.Context, staged *stagedUpload, file Entr
 	if err != nil {
 		return Site{}, false, err
 	}
-	entries, err := s.walk(ctx, old, nil)
+	files, dirs, err := s.walkTree(ctx, old)
 	if err != nil {
 		return Site{}, false, err
 	}
-	kept, err := s.keptFiles(entries, file)
+	kept, err := s.keptFiles(files, dirs, file)
 	if err != nil {
 		return Site{}, false, err
 	}
-	replaced := len(kept) < len(entries)
+	replaced := len(kept) < len(files)
 	if replaced && onlyNew {
 		return Site{}, false, ErrFileExists
 	}
-	if err := s.linkFiles(ctx, old.folder, staged.folder, kept, file.Name); err != nil {
+	if err := s.linkFiles(ctx, old.folder, staged.folder, kept, dirs, file.Name); err != nil {
 		return Site{}, false, err
 	}
-	if err := ctx.Err(); err != nil {
-		return Site{}, false, err
-	}
-	// A cancel during the write can hide a commit, and discard would then
-	// remove the live files.
-	ctx = context.WithoutCancel(ctx)
-	_, err = s.db.ExecContext(ctx, `UPDATE sites SET folder = ?, updated_at = ? WHERE path = ?`,
-		staged.folder, s.Now().Unix(), staged.path)
-	if err != nil {
-		return Site{}, false, err
-	}
-	// Keep the installed files even if the following read fails.
-	staged.installed = true
-	s.removeFolder(old.folder)
-	site, _, err := s.Get(ctx, staged.path)
+	site, err := s.commitStaged(ctx, staged, old.folder, func(ctx context.Context) error {
+		_, err := s.db.ExecContext(ctx, `UPDATE sites SET folder = ?, updated_at = ? WHERE path = ?`,
+			staged.folder, s.Now().Unix(), staged.path)
+		return err
+	})
 	return site, replaced, err
 }
 
-// keptFiles gives the entries that stay when file goes into the Site. It
+// walkTree lists all files and folders of the Site, also the empty folders.
+// A folder comes before its subfolders.
+func (s *Sites) walkTree(ctx context.Context, site Site) (files []Entry, dirs []string, err error) {
+	root, err := s.openRoot(site)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		switch {
+		case name == ".":
+		case d.IsDir():
+			dirs = append(dirs, name)
+		case d.Type().IsRegular():
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			files = append(files, Entry{Name: name, Size: info.Size()})
+		}
+		return nil
+	})
+	return files, dirs, err
+}
+
+// keptFiles gives the files that stay when file goes into the Site. It
 // checks the limits of a full upload: folders count toward MaxFiles.
-func (s *Sites) keptFiles(entries []Entry, file Entry) ([]Entry, error) {
-	kept := make([]Entry, 0, len(entries))
-	dirs := map[string]bool{}
-	addDirs := func(name string) {
-		for dir := pathpkg.Dir(name); dir != "." && !dirs[dir]; dir = pathpkg.Dir(dir) {
-			dirs[dir] = true
+//
+// A new name must not match an existing one with different case: the CLI
+// cannot fetch such a Site to a disk that ignores case.
+func (s *Sites) keptFiles(files []Entry, dirs []string, file Entry) ([]Entry, error) {
+	isDir := map[string]bool{} // each exact name in the Site
+	lower := map[string]bool{} // the same names in lower case
+	for _, dir := range dirs {
+		isDir[dir] = true
+		lower[strings.ToLower(dir)] = true
+	}
+	kept := make([]Entry, 0, len(files))
+	unpacked := file.Size
+	for _, e := range files {
+		isDir[e.Name] = false
+		lower[strings.ToLower(e.Name)] = true
+		if e.Name != file.Name {
+			kept = append(kept, e)
+			unpacked += e.Size
 		}
 	}
-	addDirs(file.Name)
-	unpacked := file.Size
-	for _, e := range entries {
-		if e.Name == file.Name {
-			continue
+
+	if dir, found := isDir[file.Name]; dir || !found && lower[strings.ToLower(file.Name)] {
+		return nil, ErrFileConflict
+	}
+	count := len(kept) + 1 + len(dirs)
+	for dir := pathpkg.Dir(file.Name); dir != "."; dir = pathpkg.Dir(dir) {
+		if isDir[dir] {
+			break // its parents are folders too
 		}
-		if strings.HasPrefix(e.Name, file.Name+"/") || strings.HasPrefix(file.Name, e.Name+"/") {
+		if lower[strings.ToLower(dir)] {
 			return nil, ErrFileConflict
 		}
-		kept = append(kept, e)
-		addDirs(e.Name)
-		unpacked += e.Size
+		count++
 	}
-	if unpacked > s.MaxUnpacked || len(kept)+1+len(dirs) > s.MaxFiles {
+	if unpacked > s.MaxUnpacked || count > s.MaxFiles {
 		return nil, ErrSiteFull
 	}
 	return kept, nil
 }
 
-// linkFiles gives the staged file its real name in newFolder, and hard-links
-// the kept files from oldFolder. Site files never change in place, so two
-// folders can share them.
-func (s *Sites) linkFiles(ctx context.Context, oldFolder, newFolder string, kept []Entry, name string) error {
+// linkFiles gives the staged file its real name in newFolder, makes dirs, and
+// hard-links the kept files from oldFolder. Site files never change in place,
+// so two folders can share them. dirs has the parents of all kept files.
+func (s *Sites) linkFiles(ctx context.Context, oldFolder, newFolder string, kept []Entry, dirs []string, name string) error {
 	root, err := os.OpenRoot(s.dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	for _, dir := range dirs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := root.MkdirAll(filepath.Join(newFolder, filepath.FromSlash(dir)), 0o755); err != nil {
+			return err
+		}
+	}
 	target := filepath.Join(newFolder, filepath.FromSlash(name))
 	if err := root.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
@@ -199,11 +246,7 @@ func (s *Sites) linkFiles(ctx context.Context, oldFolder, newFolder string, kept
 			return err
 		}
 		rel := filepath.FromSlash(e.Name)
-		link := filepath.Join(newFolder, rel)
-		if err := root.MkdirAll(filepath.Dir(link), 0o755); err != nil {
-			return err
-		}
-		if err := root.Link(filepath.Join(oldFolder, rel), link); err != nil {
+		if err := root.Link(filepath.Join(oldFolder, rel), filepath.Join(newFolder, rel)); err != nil {
 			return err
 		}
 	}

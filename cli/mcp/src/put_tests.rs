@@ -16,6 +16,7 @@ fn site() -> Value {
 }
 
 /// A fake Shelf server with one Public folder Site. Only "old.txt" is in it.
+/// A PUT of "status-500" gets HTTP 500 with the code file_exists.
 async fn tools() -> (Tools, Puts) {
     let puts = Puts::default();
     let seen = puts.clone();
@@ -38,7 +39,17 @@ async fn tools() -> (Tools, Puts) {
                 |Path(name): Path<String>, headers: HeaderMap, body: Bytes| async move {
                     let exists = name == "old.txt";
                     let guarded = headers.contains_key("if-none-match");
+                    let broken = name
+                        .strip_prefix("status-")
+                        .map(|status| status.parse::<StatusCode>().unwrap());
                     seen.lock().unwrap().push((name, body.to_vec(), guarded));
+                    if let Some(status) = broken {
+                        return (
+                            status,
+                            Json(json!({"error":{"code":"file_exists","message":"exists"}})),
+                        )
+                            .into_response();
+                    }
                     if exists && guarded {
                         return (
                             StatusCode::PRECONDITION_FAILED,
@@ -136,6 +147,19 @@ async fn put_file_replaces_only_with_replace() {
 }
 
 #[tokio::test]
+async fn put_file_reports_an_unknown_result_for_a_failure_with_the_code_file_exists() {
+    let (tools, puts) = tools().await;
+    for file in ["status-500", "status-408"] {
+        let input = json!({"path":"news","file":file,"content":"x"});
+        let refusal = put(&tools, input).await.unwrap_err();
+        assert!(refusal.contains("result is unknown"), "{refusal}");
+        assert!(!refusal.contains("Nothing was uploaded"), "{refusal}");
+        assert!(!refusal.contains("set replace to true"), "{refusal}");
+    }
+    assert_eq!(puts.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn put_file_refuses_bad_files_before_the_upload() {
     let (tools, puts) = tools().await;
     let secret = format!("ghp_{}", "a".repeat(36));
@@ -143,6 +167,8 @@ async fn put_file_refuses_bad_files_before_the_upload() {
         ("a.bin", "not base64!", "base64", "not valid base64"),
         ("aux.json", "x", "text", "not a valid file name"),
         (".env", "x", "text", "not a valid file name"),
+        ("a?.json", "x", "text", "not a valid file name"),
+        ("__MACOSX/a.json", "x", "text", "__MACOSX"),
         ("a.txt", &"x".repeat(101), "text", "larger than 100 bytes"),
         ("a.txt", &secret, "text", "set allow_secrets to true"),
     ] {

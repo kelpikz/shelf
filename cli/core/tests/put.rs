@@ -118,11 +118,13 @@ fn put_file_keeps_a_refusal_and_reports_an_unknown_result_without_a_retry() {
         (reply(507, &error("storage_full")), true),
         (reply(408, &error("upload_timeout")), false),
         (reply(500, &error("server_error")), false),
+        (reply(500, &error("file_exists")), false),
+        (reply(408, &error("file_exists")), false),
         (reply(200, "{}"), false),
         (reply(200, &success(false).replace("news", "other")), false),
         (String::new(), false),
     ] {
-        let exists = response.contains("file_exists");
+        let exists = known && response.contains("file_exists");
         let server = Server::new(vec![response.clone()]);
         let err = server
             .client()
@@ -134,7 +136,7 @@ fn put_file_keeps_a_refusal_and_reports_an_unknown_result_without_a_retry() {
             "result is unknown"
         };
         assert!(err.to_string().contains(expected), "{response}: {err}");
-        assert_eq!(is_api_error(&err, "file_exists"), exists);
+        assert_eq!(is_api_error(&err, 412, "file_exists"), exists, "{response}");
         assert_eq!(server.requests().len(), 1, "{response}");
     }
 }

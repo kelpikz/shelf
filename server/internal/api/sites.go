@@ -50,7 +50,7 @@ func (a *API) uploadSite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	r, cancel, err := a.limitUploadRequest(w, r)
+	r, cancel, err := a.limitUploadRequest(w, r, a.Sites.MaxUpload)
 	if err != nil {
 		serverError(w, err)
 		return

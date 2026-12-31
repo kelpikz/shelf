@@ -43,7 +43,11 @@ fn validate_name(name: &str, skipped: bool) -> Result<()> {
     Ok(())
 }
 
-/// Windows interprets these names as devices or removes the last characters.
+/// Windows does not allow these characters in a file name.
+const WINDOWS_INVALID: [char; 6] = ['?', '*', '"', '<', '>', '|'];
+
+/// Windows also interprets some names as devices, and removes "." and " " at
+/// the end.
 pub fn validate_local_name(name: &str) -> Result<()> {
     validate_relative_name(name)?;
     for part in name.split('/') {
@@ -60,7 +64,7 @@ pub fn validate_local_name(name: &str) -> Result<()> {
             .strip_prefix("COM")
             .or_else(|| stem.strip_prefix("LPT"))
             .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n));
-        if device || part.ends_with(['.', ' ']) {
+        if device || part.ends_with(['.', ' ']) || part.contains(WINDOWS_INVALID) {
             bail!("Cannot save {part:?} as a local file or folder.");
         }
     }
@@ -226,6 +230,11 @@ pub fn check_site_file(
         result
             .errors
             .push(format!("{name:?} is not a valid file name. {e}"));
+    } else if let Some(part) = name.split('/').find(|p| is_skipped(p)) {
+        // A later shelf upload of the whole folder would leave the file out.
+        result.errors.push(format!(
+            "{name:?} is not a valid file name. An upload skips {part:?}."
+        ));
     }
     let max = limits.max_file_bytes();
     if data.len() as u64 > max {
@@ -236,9 +245,10 @@ pub fn check_site_file(
     if !result.errors.is_empty() {
         return result;
     }
-    if name.contains(['#', '?']) {
+    // "?" is an error above.
+    if name.contains('#') {
         result.warnings.push(format!(
-            "{name} has \"#\" or \"?\" in its name. A plain link to it breaks."
+            "{name} has \"#\" in its name. A plain link to it breaks."
         ));
     }
     for s in secrets::check(&[name.to_string()], &[data]) {
@@ -470,6 +480,8 @@ mod tests {
             ".env",
             "data/.git/x",
             "node_modules/x",
+            "__MACOSX/data.json",
+            "a/__MACOSX/b.json",
             "../x",
             "a//x",
             "a\\x",
@@ -480,6 +492,20 @@ mod tests {
             &format!("{0}/{0}/{0}/{0}/{0}", "a".repeat(MAX_SEGMENT)),
         ] {
             assert_eq!(errors(name).len(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn local_names_refuse_the_characters_that_windows_does_not_allow() {
+        assert!(validate_local_name("a/b #1%.json").is_ok());
+        for c in ['?', '*', '"', '<', '>', '|'] {
+            for name in [format!("a{c}.json"), format!("a{c}b/x.json")] {
+                assert!(validate_local_name(&name).is_err(), "{name}");
+                let errors = check_site_file(&name, b"x", &DEFAULT_LIMITS, false).errors;
+                assert_eq!(errors.len(), 1, "{name}");
+                // The exact name in a Site is still valid, for a fetch to memory.
+                assert!(validate_relative_name(&name).is_ok(), "{name}");
+            }
         }
     }
 
@@ -500,7 +526,7 @@ mod tests {
     #[test]
     fn site_file_warns_about_its_name_but_not_about_links() {
         let html = b"<img src=\"/a.png\"><a href=\"missing.html\">x</a>";
-        for (name, warnings) in [("a/page.html", 0), ("a#1.html", 1), ("a?.html", 1)] {
+        for (name, warnings) in [("a/page.html", 0), ("a#1.html", 1)] {
             let got = check_site_file(name, html, &DEFAULT_LIMITS, false);
             assert_eq!(got.warnings.len(), warnings, "{name}");
             assert!(got.errors.is_empty(), "{name}");

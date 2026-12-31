@@ -718,6 +718,44 @@ fn put_replaces_a_file_only_with_yes() {
 }
 
 #[test]
+fn put_reports_an_unknown_result_for_a_failure_with_the_code_file_exists() {
+    let (_dir, source) = file("hello");
+    let body = r#"{"error":{"code":"file_exists","message":"The file exists."}}"#;
+    for status in [500, 408] {
+        let server = Server::new(vec![limits(), reply(status, body)]);
+        let result = put(&server, &source, &["news/x.txt"]);
+        assert!(!result.status.success());
+        let text = output(&result);
+        assert!(text.contains("may already have changed"), "{text}");
+        assert!(!text.contains("Add --yes to replace it"), "{text}");
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn put_refuses_a_link_to_a_dotfile() {
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join(".env");
+    std::fs::write(&target, "x").unwrap();
+    let link = dir.path().join("config.txt");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&target, &link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&target, &link);
+    if made.is_err() {
+        // Windows needs Developer Mode or admin rights for a symlink.
+        eprintln!("skipped: cannot make a symlink on this computer");
+        return;
+    }
+    let server = Server::new(vec![]);
+    let result = put(&server, &link, &["news/config.txt", "--yes"]);
+    assert!(!result.status.success());
+    assert!(output(&result).contains(".env"), "{}", output(&result));
+    assert!(output(&result).contains("dotfile"), "{}", output(&result));
+    assert!(server.requests.lock().unwrap().is_empty());
+}
+
+#[test]
 fn put_checks_stop_the_upload() {
     let secret = format!("shelf_{}", "k".repeat(43));
     for (contents, max, args, message) in [

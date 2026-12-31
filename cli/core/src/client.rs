@@ -691,10 +691,11 @@ pub fn is_unauthorized(err: &anyhow::Error) -> bool {
         .is_some_and(|e| e.status == 401)
 }
 
-/// True if the server answered with this error code.
-pub fn is_api_error(err: &anyhow::Error, code: &str) -> bool {
+/// True if the server answered with this HTTP status and this error code. The
+/// code alone is not enough: after a 5xx or a 408, a write result is unknown.
+pub fn is_api_error(err: &anyhow::Error, status: u16, code: &str) -> bool {
     err.downcast_ref::<ApiError>()
-        .is_some_and(|e| e.code == code)
+        .is_some_and(|e| e.status == status && e.code == code)
 }
 
 /// True if the server refused the request because the connection lacks scope.

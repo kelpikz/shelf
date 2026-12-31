@@ -53,7 +53,7 @@ pub(super) fn put(shelf: &Shelf, token: &str, args: PutFileArgs) -> Result<Value
     let bytes = data.len();
     let result = match client.put_file(token, &path, &file, data, limits.timeout_secs, args.replace)
     {
-        Err(e) if is_api_error(&e, "file_exists") => bail!(
+        Err(e) if is_api_error(&e, 412, "file_exists") => bail!(
             "Nothing was uploaded. {file} is already in the Site {path}. To replace it, set replace to true. Ask the Owner first, unless their instructions already cover this file."
         ),
         result => result?,

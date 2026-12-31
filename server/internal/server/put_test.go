@@ -156,6 +156,83 @@ func TestPutFileRefusals(t *testing.T) {
 	check(refusal{"notes/files/a.txt", unreadableBody{}, same, 507, "storage_full"})
 }
 
+func TestPutFileRefusesNamesThatDifferInCase(t *testing.T) {
+	ts := newServer(t)
+	key := ts.apiKey(t, "laptop")
+	ts.publish(t, "notes", map[string]string{"index.html": "old", "data/a.json": "{}", "Notes.txt": "n"})
+	for name, status := range map[string]int{
+		"Data/b.json": 409, "notes.txt": 409, "DATA": 409, "notes.txt/a": 409,
+		"data/a.json": 200, "data/b.json": 200, "Notes.txt": 200,
+	} {
+		resp := ts.putFile("notes/files/"+name, key, strings.NewReader("x"))
+		if resp.StatusCode != status {
+			t.Errorf("%s: %d, want %d", name, resp.StatusCode, status)
+		}
+		if got := decode[apiError](t, resp).Error; status == 409 && got.Code != "file_conflict" {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// countingBody never ends. It counts the bytes that the server reads.
+type countingBody struct{ n int }
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	b.n += len(p)
+	return len(p), nil
+}
+
+func TestPutFileStopsAtTheUnpackedLimit(t *testing.T) {
+	ts := newServer(t)
+	key := ts.apiKey(t, "laptop")
+	ts.publish(t, "notes", map[string]string{"index.html": ""})
+	ts.sites.MaxUpload, ts.sites.MaxUnpacked = 1024, 100
+	refused := func(name string, content io.Reader, length int64) {
+		t.Helper()
+		resp := ts.putFile("notes/files/a.txt", key, content, func(r *http.Request) { r.ContentLength = length })
+		if got := decode[apiError](t, resp).Error; resp.StatusCode != 413 || got.Code != "upload_too_large" {
+			t.Errorf("%s: %d %+v", name, resp.StatusCode, got)
+		}
+	}
+	refused("known length", unreadableBody{}, 101)
+	chunked := &countingBody{}
+	refused("chunked", chunked, -1)
+	if chunked.n > 101 { // one more byte shows that the body is too large
+		t.Errorf("chunked: the server read %d bytes", chunked.n)
+	}
+	if resp := ts.putFile("notes/files/a.txt", key, strings.NewReader(strings.Repeat("x", 100))); resp.StatusCode != 200 {
+		t.Errorf("exact limit: %d %s", resp.StatusCode, body(resp))
+	}
+}
+
+func TestPutFileRefusesUnsupportedHeaders(t *testing.T) {
+	ts := newServer(t)
+	key := ts.apiKey(t, "laptop")
+	old := ts.publish(t, "notes", map[string]string{"index.html": "old"})
+	etag := `"` + old.Version() + `"`
+	for _, tc := range []struct {
+		name   string
+		values []string
+	}{
+		{"Content-Range", []string{"bytes 0-1/2"}},
+		{"If-Match", []string{etag}},
+		{"If-Match", []string{"*"}},
+		{"If-None-Match", []string{etag}},
+		{"If-None-Match", []string{""}},
+		{"If-None-Match", []string{"*, " + etag}},
+		{"If-None-Match", []string{"*", etag}},
+		{"If-None-Match", []string{"*", "*"}},
+	} {
+		resp := ts.putFile("notes/files/index.html", key, unreadableBody{}, func(r *http.Request) { r.Header[tc.name] = tc.values })
+		if got := decode[apiError](t, resp).Error; resp.StatusCode != 400 || got.Code != "bad_request" || !strings.Contains(got.Message, tc.name) {
+			t.Errorf("%s %q: %d %+v", tc.name, tc.values, resp.StatusCode, got)
+		}
+	}
+	if now, _, _ := ts.sites.Get(context.Background(), "notes"); now.Version() != old.Version() {
+		t.Fatal("a refused file changed the Site")
+	}
+}
+
 // stoppedBody is a client that goes away before it sends all the bytes.
 type stoppedBody struct{}
 

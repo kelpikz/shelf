@@ -1,6 +1,7 @@
 package sites
 
 import (
+	"archive/tar"
 	"context"
 	"errors"
 	"io"
@@ -143,6 +144,13 @@ func TestPutFileRefusalKeepsTheSite(t *testing.T) {
 		"parent folder":          {"../x", "x", nil, ErrBadFile},
 		"file size":              {"b.txt", "12345", func(s *Sites) { s.MaxUpload = 4 }, ErrUploadTooLarge},
 		"exact file size":        {"b.txt", "1234", func(s *Sites) { s.MaxUpload = 4 }, nil},
+		"file over Site size":    {"b.txt", "12345678901", func(s *Sites) { s.MaxUnpacked = 10 }, ErrUploadTooLarge},
+		"file case":              {"Z.txt", "x", nil, ErrFileConflict},
+		"folder case":            {"A/d.txt", "x", nil, ErrFileConflict},
+		"subfolder case":         {"a/B/d.txt", "x", nil, ErrFileConflict},
+		"file at a folder, case": {"A", "x", nil, ErrFileConflict},
+		"folder at a file, case": {"Z.TXT/d", "x", nil, ErrFileConflict},
+		"exact case":             {"a/b/c.txt", "x", nil, nil},
 		"Site size":              {"b.txt", "123", func(s *Sites) { s.MaxUnpacked = 10 }, ErrSiteFull},
 		"exact Site size":        {"b.txt", "12", func(s *Sites) { s.MaxUnpacked = 10 }, nil},
 		"replace in a full Site": {"index.html", "xxx", func(s *Sites) { s.MaxUnpacked, s.MaxFiles = 8, 5 }, nil},
@@ -173,6 +181,55 @@ func TestPutFileRefusalKeepsTheSite(t *testing.T) {
 				t.Fatalf("version: %q, want %q (%v)", current.Version(), site.Version(), err)
 			}
 		})
+	}
+}
+
+func TestPutFileKeepsEmptyFolders(t *testing.T) {
+	s, dir := newSites(t)
+	ctx := context.Background()
+	_, err := s.Publish(ctx, "notes", Folder, tarGz(t, entry{name: "index.html", body: "old"}, entry{name: "Empty/sub/", typ: tar.TypeDir}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(name string, want error) {
+		t.Helper()
+		if _, _, err := s.PutFile(ctx, "notes", name, strings.NewReader("x")); !errors.Is(err, want) {
+			t.Fatalf("%s: got %v, want %v", name, err, want)
+		}
+		site, _, err := s.Get(ctx, "notes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		onlyFolder(t, dir, site.folder)
+		if !fileInfo(t, s, site, "Empty/sub").IsDir() {
+			t.Fatalf("%s: the empty folder is not a folder", name)
+		}
+	}
+	for _, name := range []string{"Empty", "empty", "Empty/sub", "empty/a.txt", "Empty/Sub/a.txt"} {
+		put(name, ErrFileConflict)
+	}
+	s.MaxFiles = 3 // index.html, Empty, Empty/sub
+	put("a.txt", ErrSiteFull)
+	put("index.html", nil)
+	s.MaxFiles = 4
+	put("a.txt", nil)
+	s.MaxFiles = 5
+	put("Empty/sub/a.txt", nil) // makes no new folder
+}
+
+// A full upload on Linux can already hold names that differ only in case. An
+// exact name in such a Site adds no new conflict.
+func TestKeptFilesAllowsExactNamesInAMixedCaseSite(t *testing.T) {
+	s, _ := newSites(t)
+	files := []Entry{{Name: "Notes.txt"}, {Name: "notes.txt"}, {Name: "Data/a.json"}, {Name: "data/b.json"}}
+	dirs := []string{"Data", "data"}
+	for name, want := range map[string]error{
+		"Notes.txt": nil, "notes.txt": nil, "Data/c.json": nil, "data/c.json": nil,
+		"NOTES.txt": ErrFileConflict, "DATA/c.json": ErrFileConflict,
+	} {
+		if _, err := s.keptFiles(files, dirs, Entry{Name: name}); !errors.Is(err, want) {
+			t.Errorf("%s: got %v, want %v", name, err, want)
+		}
 	}
 }
 

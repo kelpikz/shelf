@@ -33,7 +33,7 @@ Each app has its own OAuth connection, with no shared CLI key. If you cancel one
 ### Uploads
 
 - The app sends the contents of the files. The MCP cannot read files on your computer.
-- The CLI's Upload checks run on the files. Errors stop the upload. For warnings, the app must set `accept_warnings`.
+- The CLI's Upload checks run on the files. Errors stop the upload. If `shelf_upload` finds warnings, the app must set `accept_warnings`.
 - To replace a Site, the app must set `replace`. To delete a Site, it must send the path two times.
 - One request can have 16 MiB, which is approximately 12 MiB of images or other binary files. For larger Sites, use the CLI.
 
@@ -56,13 +56,14 @@ Keep the tool approvals of your AI app on for the write tools.
 - `shelf_put_file` changes one file. All other files, the Visibility, the Archived state, the name, and the description stay the same.
 - `shelf_upload` replaces the whole Site. It deletes each file that is not in the request.
 - `shelf_put_file` checks the file name and looks for secrets. It does not check links or look for an `index.html`.
+- `shelf_put_file` has no `accept_warnings`. A warning, for example about a `#` in the file name, does not stop the upload. It is in `warnings` in the reply.
 
 ### Daily routine recipe
 
 Use this when an AI app adds new data to a Site each day, for example to `news`:
 
 1. Upload the page one time with `shelf_upload`.
-2. Each day, send one dated file with `shelf_put_file`. Set `replace: true` from the first try. Then a retry is safe, because it writes the same file again.
+2. Each day, send one dated file with `shelf_put_file`. Set `replace: true` from the first try.
 
    ```json
    {
@@ -74,6 +75,10 @@ Use this when an AI app adds new data to a Site each day, for example to `news`:
    ```
 
 3. In the JavaScript of the page, try the file for today. If it does not exist, try earlier dates, up to a limit such as 7 days.
+
+A retry with `replace: true` is safe only if this routine is the only writer of that dated file, and the retry sends the same content. If another app or person can change the file, a retry can delete a newer edit.
+
+If the result of a write is unknown, check the file with `shelf_fetch` before you try again.
 
 Do not keep a list of the dates in a file such as `data/index.json`. The app must read that list and then write it, so two runs at the same time can lose a change.
 

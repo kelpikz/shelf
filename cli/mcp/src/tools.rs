@@ -36,7 +36,7 @@ Never send a partial fetch to shelf_upload. If complete is false, files were omi
 To add or update one file in an existing folder Site, use shelf_put_file. The other files stay. You can replace a file if the Owner's instructions already cover that file. If not, ask the Owner first.
 Use shelf_upload only for a new Site, or to replace a whole Site. Send the contents of all the files: a replacement removes all the old files. A new Site is Private.
 Ask the Owner before you make a Site Public or Unlisted, replace a whole Site, or delete it.
-If a result is unknown, check the Site with shelf_info. Do not repeat the change without a check.";
+If a result is unknown, check the Site with shelf_info, or check a file with shelf_fetch, before you repeat the change.";
 
 #[derive(Clone)]
 pub(super) struct Tools {
