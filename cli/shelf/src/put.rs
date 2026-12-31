@@ -13,13 +13,12 @@ use crate::ui;
 use crate::upload::confirm;
 
 pub fn run(server: &str, source: &Path, dest: &str, yes: bool, allow_secrets: bool) -> Result<()> {
-    let local_name = check_source(source)?;
+    let (local_name, file) = open_source(source)?;
     let (site, name) = split_dest(source, local_name, dest)?;
     let (client, key) = connection(server)?;
     let limits = client.limits(&key)?;
 
     ui::dim("Checking the file...");
-    let file = File::open(source).with_context(|| format!("Cannot open {}", source.display()))?;
     let data = read_limited(file, limits.max_file_bytes())
         .with_context(|| format!("Cannot read {}", source.display()))?;
     let checked = checks::check_site_file(&name, &data, &limits, allow_secrets);
@@ -72,20 +71,29 @@ pub fn run(server: &str, source: &Path, dest: &str, yes: bool, allow_secrets: bo
     Ok(())
 }
 
-/// Gives the local file name. A dotfile is refused also with a new name in
-/// the Site: it often holds secrets.
-fn check_source(source: &Path) -> Result<&str> {
+/// Opens the local file and gives its name. A dotfile is refused also with a
+/// new name in the Site, or through a link: dotfiles often hold secrets.
+/// Returning the open handle keeps the checked file across the server limits
+/// request.
+fn open_source(source: &Path) -> Result<(&str, File)> {
     // Follows a link: the Owner named this path.
-    let meta = fs::metadata(source).with_context(|| format!("Cannot open {}", source.display()))?;
+    let target =
+        fs::canonicalize(source).with_context(|| format!("Cannot open {}", source.display()))?;
+    let meta =
+        fs::metadata(&target).with_context(|| format!("Cannot open {}", source.display()))?;
     ensure!(
         !meta.is_dir(),
         "{} is a folder. shelf put sends one file. For a folder, use shelf upload.",
         source.display()
     );
     ensure!(meta.is_file(), "{} is not a file.", source.display());
-    let target =
-        fs::canonicalize(source).with_context(|| format!("Cannot open {}", source.display()))?;
-    check_names(source, &target)
+    let name = check_names(source, &target)?;
+    let file = File::open(&target).with_context(|| format!("Cannot open {}", source.display()))?;
+    let open_meta = file
+        .metadata()
+        .with_context(|| format!("Cannot open {}", source.display()))?;
+    ensure!(open_meta.is_file(), "{} is not a file.", source.display());
+    Ok((name, file))
 }
 
 /// target is source with its links resolved: a link to a dotfile is refused

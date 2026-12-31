@@ -9,6 +9,7 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -175,6 +176,27 @@ func (s *Sites) walkTree(ctx context.Context, site Site) (files []Entry, dirs []
 	return files, dirs, err
 }
 
+// foldCase maps Unicode case-equivalent names to one key so Go and Rust's
+// str::to_lowercase agree on collisions such as Greek "ΟΣ"/"ος" and "İ"/"i̇".
+func foldCase(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '\u0130' { // Turkish İ -> i + combining dot above (I + dot after folding)
+			b.WriteString("I\u0307")
+			continue
+		}
+		minR := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < minR {
+				minR = f
+			}
+		}
+		b.WriteRune(minR)
+	}
+	return b.String()
+}
+
 // keptFiles gives the files that stay when file goes into the Site. It
 // checks the limits of a full upload: folders count toward MaxFiles.
 //
@@ -182,23 +204,23 @@ func (s *Sites) walkTree(ctx context.Context, site Site) (files []Entry, dirs []
 // cannot fetch such a Site to a disk that ignores case.
 func (s *Sites) keptFiles(files []Entry, dirs []string, file Entry) ([]Entry, error) {
 	isDir := map[string]bool{} // each exact name in the Site
-	lower := map[string]bool{} // the same names in lower case
+	folded := map[string]bool{}
 	for _, dir := range dirs {
 		isDir[dir] = true
-		lower[strings.ToLower(dir)] = true
+		folded[foldCase(dir)] = true
 	}
 	kept := make([]Entry, 0, len(files))
 	unpacked := file.Size
 	for _, e := range files {
 		isDir[e.Name] = false
-		lower[strings.ToLower(e.Name)] = true
+		folded[foldCase(e.Name)] = true
 		if e.Name != file.Name {
 			kept = append(kept, e)
 			unpacked += e.Size
 		}
 	}
 
-	if dir, found := isDir[file.Name]; dir || !found && lower[strings.ToLower(file.Name)] {
+	if dir, found := isDir[file.Name]; dir || !found && folded[foldCase(file.Name)] {
 		return nil, ErrFileConflict
 	}
 	count := len(kept) + 1 + len(dirs)
@@ -206,7 +228,7 @@ func (s *Sites) keptFiles(files []Entry, dirs []string, file Entry) ([]Entry, er
 		if isDir[dir] {
 			break // its parents are folders too
 		}
-		if lower[strings.ToLower(dir)] {
+		if folded[foldCase(dir)] {
 			return nil, ErrFileConflict
 		}
 		count++

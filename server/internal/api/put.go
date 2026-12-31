@@ -63,6 +63,10 @@ func (a *API) checkPutRequest(w http.ResponseWriter, r *http.Request) bool {
 		writeError(w, http.StatusBadRequest, "bad_request", "If-Match is not supported.")
 		return false
 	}
+	if len(r.Header.Values("If-Unmodified-Since")) > 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "If-Unmodified-Since is not supported.")
+		return false
+	}
 	if vals := r.Header.Values("If-None-Match"); len(vals) > 0 && (len(vals) != 1 || strings.TrimSpace(vals[0]) != "*") {
 		writeError(w, http.StatusBadRequest, "bad_request", "Only If-None-Match: * is supported.")
 		return false

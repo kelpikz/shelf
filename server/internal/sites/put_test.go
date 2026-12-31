@@ -221,11 +221,12 @@ func TestPutFileKeepsEmptyFolders(t *testing.T) {
 // exact name in such a Site adds no new conflict.
 func TestKeptFilesAllowsExactNamesInAMixedCaseSite(t *testing.T) {
 	s, _ := newSites(t)
-	files := []Entry{{Name: "Notes.txt"}, {Name: "notes.txt"}, {Name: "Data/a.json"}, {Name: "data/b.json"}}
+	files := []Entry{{Name: "Notes.txt"}, {Name: "notes.txt"}, {Name: "Data/a.json"}, {Name: "data/b.json"}, {Name: "ΟΣ.txt"}, {Name: "İ.txt"}}
 	dirs := []string{"Data", "data"}
 	for name, want := range map[string]error{
-		"Notes.txt": nil, "notes.txt": nil, "Data/c.json": nil, "data/c.json": nil,
+		"Notes.txt": nil, "notes.txt": nil, "Data/c.json": nil, "data/c.json": nil, "ΟΣ.txt": nil, "İ.txt": nil,
 		"NOTES.txt": ErrFileConflict, "DATA/c.json": ErrFileConflict,
+		"ος.txt": ErrFileConflict, "οσ.txt": ErrFileConflict, "i\u0307.txt": ErrFileConflict,
 	} {
 		if _, err := s.keptFiles(files, dirs, Entry{Name: name}); !errors.Is(err, want) {
 			t.Errorf("%s: got %v, want %v", name, err, want)

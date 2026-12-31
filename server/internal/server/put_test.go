@@ -217,6 +217,7 @@ func TestPutFileRefusesUnsupportedHeaders(t *testing.T) {
 		{"Content-Range", []string{"bytes 0-1/2"}},
 		{"If-Match", []string{etag}},
 		{"If-Match", []string{"*"}},
+		{"If-Unmodified-Since", []string{"Wed, 21 Oct 2015 07:28:00 GMT"}},
 		{"If-None-Match", []string{etag}},
 		{"If-None-Match", []string{""}},
 		{"If-None-Match", []string{"*, " + etag}},

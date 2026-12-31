@@ -64,7 +64,7 @@ pub fn validate_local_name(name: &str) -> Result<()> {
             .strip_prefix("COM")
             .or_else(|| stem.strip_prefix("LPT"))
             .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n));
-        if device || part.ends_with(['.', ' ']) || part.contains(WINDOWS_INVALID) {
+        if device || part.ends_with(['.', ' ']) {
             bail!("Cannot save {part:?} as a local file or folder.");
         }
     }
@@ -230,6 +230,10 @@ pub fn check_site_file(
         result
             .errors
             .push(format!("{name:?} is not a valid file name. {e}"));
+    } else if name.contains(WINDOWS_INVALID) {
+        result.errors.push(format!(
+            "{name:?} is not a valid file name. Cannot save names with ? * \" < > | on Windows."
+        ));
     } else if let Some(part) = name.split('/').find(|p| is_skipped(p)) {
         // A later shelf upload of the whole folder would leave the file out.
         result.errors.push(format!(
@@ -496,14 +500,14 @@ mod tests {
     }
 
     #[test]
-    fn local_names_refuse_the_characters_that_windows_does_not_allow() {
+    fn site_file_refuses_characters_that_windows_does_not_allow_without_breaking_unix_fetch() {
         assert!(validate_local_name("a/b #1%.json").is_ok());
         for c in ['?', '*', '"', '<', '>', '|'] {
             for name in [format!("a{c}.json"), format!("a{c}b/x.json")] {
-                assert!(validate_local_name(&name).is_err(), "{name}");
                 let errors = check_site_file(&name, b"x", &DEFAULT_LIMITS, false).errors;
                 assert_eq!(errors.len(), 1, "{name}");
-                // The exact name in a Site is still valid, for a fetch to memory.
+                // Existing Sites on Unix can still be fetched.
+                assert!(validate_local_name(&name).is_ok(), "{name}");
                 assert!(validate_relative_name(&name).is_ok(), "{name}");
             }
         }
