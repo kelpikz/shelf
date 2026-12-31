@@ -241,6 +241,52 @@ func TestHiddenSitesLookLikeMissingOnes(t *testing.T) {
 	}
 }
 
+// Each address with nothing to show gives the same page, and so does a Private
+// Site for a Visitor.
+func TestEveryUnknownAddressShowsNotFoundPage(t *testing.T) {
+	ts := newServer(t)
+	ts.publish(t, "notes", map[string]string{"index.html": "notes", "css/a.css": "body{}"})
+	ts.sites.SetVisibility(context.Background(), "notes", sites.Public)
+	ts.publish(t, "draft", map[string]string{"index.html": "private content", "a.css": "body{}"})
+	for _, target := range []string{
+		"/random", "/a/b/c.png", "/Random%20words?x=1", "/notes/missing.html", "/notes/css/",
+		"/draft", "/draft/", "/draft/index.html", "/draft/a.css",
+		"/_shelf/missing", "/_shelf/", "/_shelf/notfound/",
+	} {
+		resp := ts.get(filesURL + target)
+		page := body(resp)
+		if resp.StatusCode != http.StatusNotFound || !strings.Contains(page, `src="/_shelf/notfound/scene.js"`) {
+			t.Errorf("%s: got %d, not the not found page", target, resp.StatusCode)
+		}
+		if strings.Contains(page, "private content") {
+			t.Errorf("%s: shows a Private Site", target)
+		}
+	}
+	// The login refuses to return to /_shelf/, so the link goes to the Index page.
+	if page := body(ts.get(filesURL + "/_shelf/missing")); !strings.Contains(page, `href="/_shelf/login?return=%2F"`) {
+		t.Error("/_shelf/missing: the sign in link does not go to the Index page")
+	}
+}
+
+// The scene on the not found page needs a script and a font. No other page does.
+func TestOnlyNotFoundPageRunsScripts(t *testing.T) {
+	ts := newServer(t)
+	const allow = "script-src 'self'; font-src 'self'"
+	if csp := ts.get(filesURL + "/missing").Header.Get("Content-Security-Policy"); !strings.Contains(csp, allow) {
+		t.Errorf("not found page: got policy %q", csp)
+	}
+	if csp := ts.get(filesURL + "/").Header.Get("Content-Security-Policy"); csp == "" || strings.Contains(csp, "script-src") {
+		t.Errorf("Index page: got policy %q", csp)
+	}
+	// With nosniff, a browser runs a module only if the type is correct.
+	for name, want := range map[string]string{"scene.js": "/javascript", "world.js": "/javascript", "shaders.js": "/javascript", "style.css": "text/css", "adventor.woff2": "font/woff2"} {
+		resp := ts.get(filesURL + "/_shelf/notfound/" + name)
+		if got := resp.Header.Get("Content-Type"); resp.StatusCode != http.StatusOK || !strings.Contains(got, want) {
+			t.Errorf("%s: got %d %q", name, resp.StatusCode, got)
+		}
+	}
+}
+
 func TestIndexPageListsOnlyPublicSites(t *testing.T) {
 	ts := newServer(t)
 	ctx := context.Background()

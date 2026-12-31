@@ -1,9 +1,18 @@
 {{define "title"}}Not found{{end}}
 
+{{define "head"}}
+  <link rel="stylesheet" href="/_shelf/notfound/style.css">
+  <script type="module" src="/_shelf/notfound/scene.js"></script>
+{{end}}
+
 {{define "content"}}
-<section class="card">
+<canvas id="scene" aria-hidden="true"></canvas>
+<noscript><img class="still" src="/_shelf/notfound/still.webp" alt=""></noscript>
+<section class="missing">
   <h1>Nothing here</h1>
-  <p class="muted">There is no Site at this address.</p>
+  <p>There is no Site at this address.</p>
+  <p class="address" id="address"></p>
   <a href="/">See all Sites</a>
 </section>
+<p class="hint" aria-hidden="true">Touch the books</p>
 {{end}}

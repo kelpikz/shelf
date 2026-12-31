@@ -56,6 +56,12 @@ func (s *Serving) Handler() http.Handler {
 }
 
 func (s *Serving) staticFile(w http.ResponseWriter, r *http.Request) {
+	// No file lists: a folder is "not found" too.
+	info, err := fs.Stat(files, "static/"+strings.TrimPrefix(r.URL.Path, "/_shelf/"))
+	if err != nil || info.IsDir() {
+		s.notFound(w, r)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	s.static.ServeHTTP(w, r)
 }
@@ -160,7 +166,11 @@ func (s *Serving) render(w http.ResponseWriter, r *http.Request, status int, pag
 	if data == nil {
 		data = map[string]any{}
 	}
-	data["ViewLoginURL"] = "/_shelf/login?" + url.Values{"return": {r.URL.RequestURI()}}.Encode()
+	target := r.URL.RequestURI()
+	if strings.HasPrefix(r.URL.Path, "/_shelf/") {
+		target = "/" // the login does not return to /_shelf/
+	}
+	data["ViewLoginURL"] = "/_shelf/login?" + url.Values{"return": {target}}.Encode()
 	var buf bytes.Buffer
 	if err := s.pages[page].ExecuteTemplate(&buf, "base", data); err != nil {
 		s.serverError(w, err)
@@ -169,7 +179,11 @@ func (s *Serving) render(w http.ResponseWriter, r *http.Request, status int, pag
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	policy := "default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	if page == "notfound.html" {
+		policy += "; script-src 'self'; font-src 'self'" // the 404 scene
+	}
+	h.Set("Content-Security-Policy", policy)
 	w.WriteHeader(status)
 	buf.WriteTo(w)
 }
