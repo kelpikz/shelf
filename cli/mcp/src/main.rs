@@ -1,13 +1,12 @@
 mod auth;
 mod fetch;
-mod key;
 #[cfg(test)]
 mod tests;
 mod tools;
 mod upload;
 
 use std::process::ExitCode;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::Result;
 use axum::{
@@ -22,10 +21,10 @@ use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use serde_json::json;
+use shelf_core::client::Client;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use auth::Settings;
-use key::Shelf;
 use tools::Tools;
 
 /// What the MCP asks for. A connection with only shelf:read cannot change Sites.
@@ -44,6 +43,34 @@ type LargeRequest = Arc<OwnedSemaphorePermit>;
 /// Dead after the client disconnects. rmcp runs a tool in its own task, which
 /// a disconnect does not stop.
 type OpenRequest = Weak<()>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum AuthFailure {
+    InvalidToken,
+    InsufficientScope,
+}
+
+/// Set by a tool when an auth refusal occurs before a partial write, so the
+/// HTTP middleware returns a standards-compliant 401 or 403 challenge.
+pub(crate) type AuthOutcome = Arc<Mutex<Option<AuthFailure>>>;
+
+pub(crate) struct Shelf {
+    server: String,
+}
+
+impl Shelf {
+    pub fn new(server: String) -> Self {
+        Self { server }
+    }
+
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    pub fn client(&self) -> Result<Client> {
+        Client::new(&self.server)
+    }
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -91,14 +118,43 @@ async fn metadata(State(state): State<Arc<AppState>>) -> Json<serde_json::Value>
     )
 }
 
-fn challenge(config: &Settings) -> Response {
+fn challenge(config: &Settings, error: Option<&str>) -> Response {
     let mut response = (
         StatusCode::UNAUTHORIZED,
         Json(json!({"error":"invalid_token"})),
     )
         .into_response();
+    let value = match error {
+        Some(code) => format!(
+            "Bearer error=\"{code}\", resource_metadata=\"{}\", scope=\"{}\"",
+            config.metadata_url(),
+            SCOPES.join(" ")
+        ),
+        None => format!(
+            "Bearer resource_metadata=\"{}\", scope=\"{}\"",
+            config.metadata_url(),
+            SCOPES.join(" ")
+        ),
+    };
+    if let Ok(value) = value.parse() {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, value);
+    }
+    response
+}
+
+fn insufficient_scope(config: &Settings) -> Response {
+    let mut response = (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "insufficient_scope",
+            "error_description": "This connection can only read. To change Sites, the Owner must connect again and approve the shelf:write scope."
+        })),
+    )
+        .into_response();
     let value = format!(
-        "Bearer resource_metadata=\"{}\", scope=\"{}\"",
+        "Bearer error=\"insufficient_scope\", resource_metadata=\"{}\", scope=\"{}\"",
         config.metadata_url(),
         SCOPES.join(" ")
     );
@@ -117,21 +173,26 @@ async fn require_owner(
 ) -> Response {
     let headers = request.headers();
     if headers.get_all(header::AUTHORIZATION).iter().count() != 1 {
-        return challenge(&state.config);
+        return challenge(&state.config, None);
     }
     let Some(token) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
-        .map(|(_, token)| token)
-        .filter(|v| !v.is_empty() && v.len() <= 256)
+        .map(|(_, token)| token.to_owned())
+        .filter(|v| !v.is_empty() && v.len() <= 256 && !v.chars().any(char::is_whitespace))
     else {
-        return challenge(&state.config);
+        return challenge(&state.config, None);
     };
-    match auth::verify(&state.config, &state.http, token).await {
-        Ok(Some(identity)) => {
-            request.extensions_mut().insert(identity);
+    // Remove the client's OAuth token before rmcp clones request Parts.
+    request.headers_mut().remove(header::AUTHORIZATION);
+    match auth::verify(&state.config, &state.http, &token).await {
+        Ok(Some(session)) => {
+            request.extensions_mut().insert(session.identity);
+            request.extensions_mut().insert(session.api_token);
+            let outcome: AuthOutcome = Arc::new(Mutex::new(None));
+            request.extensions_mut().insert(outcome.clone());
             // Before the body is read, so that a waiting request uses no memory.
             if is_large(&request) {
                 let permit = state.large.clone().acquire_owned().await;
@@ -143,9 +204,13 @@ async fn require_owner(
             request.extensions_mut().insert(link);
             let response = next.run(request).await;
             drop(open);
-            response
+            match *outcome.lock().unwrap_or_else(|e| e.into_inner()) {
+                Some(AuthFailure::InvalidToken) => challenge(&state.config, Some("invalid_token")),
+                Some(AuthFailure::InsufficientScope) => insufficient_scope(&state.config),
+                None => response,
+            }
         }
-        Ok(None) => challenge(&state.config),
+        Ok(None) => challenge(&state.config, Some("invalid_token")),
         Err(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"error":"authorization_unavailable"})),
@@ -245,7 +310,7 @@ fn run() -> Result<()> {
     let bind = config.bind;
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async move {
-        let shelf = Shelf::load(config.issuer.clone());
+        let shelf = Shelf::new(config.issuer.clone());
         let app = router(config, shelf)?;
         let listener = tokio::net::TcpListener::bind(bind).await?;
         eprintln!("Shelf MCP listening on {bind}.");

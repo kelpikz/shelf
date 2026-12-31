@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use shelf_core::unpack;
 
-use crate::key::Shelf;
+use crate::Shelf;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -41,12 +41,12 @@ pub(super) struct FetchArgs {
     include_binary: bool,
 }
 
-pub(super) fn list(shelf: &Shelf, args: FilesArgs) -> Result<Value> {
+pub(super) fn list(shelf: &Shelf, token: &str, args: FilesArgs) -> Result<Value> {
     let limit = args.limit.unwrap_or(50);
     ensure!((1..=500).contains(&limit), "Use a limit from 1 to 500.");
-    let (client, key) = shelf.connect()?;
+    let client = shelf.client()?;
     let list = client.list_files(
-        &key,
+        token,
         &args.path,
         args.folder.as_deref(),
         args.cursor.as_deref(),
@@ -69,6 +69,7 @@ const TOO_LARGE: &str = "The download is too large for this tool. Call shelf_lis
 
 pub(super) fn download(
     shelf: &Shelf,
+    token: &str,
     args: FetchArgs,
     mut budget: Budget,
 ) -> Result<CallToolResult> {
@@ -76,8 +77,8 @@ pub(super) fn download(
         args.folder.is_none() || args.file.is_none(),
         "Set folder or file, not both."
     );
-    let (client, key) = shelf.connect()?;
-    let limits = client.limits(&key)?;
+    let client = shelf.client()?;
+    let limits = client.limits(token)?;
     let timeout = limits.download_timeout();
 
     let mut result = json!({"path":args.path,"files":[],"omitted":[],"complete":true});
@@ -111,12 +112,12 @@ pub(super) fn download(
         Ok(())
     };
     if let Some(name) = args.file {
-        let mut file = client.fetch_file(&key, &args.path, &name, timeout)?;
+        let mut file = client.fetch_file(token, &args.path, &name, timeout)?;
         ensure!(file.size <= limits.bytes, TOO_LARGE);
         add(&name, file.size, &mut file.reader)?;
     } else {
         let folder = args.folder.as_deref();
-        let archive = client.fetch_archive(&key, &args.path, folder, timeout)?;
+        let archive = client.fetch_archive(token, &args.path, folder, timeout)?;
         unpack::visit(
             archive.reader,
             limits,

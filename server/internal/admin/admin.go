@@ -23,6 +23,7 @@ type App struct {
 	Sites         *sites.Sites
 	OAuth         *auth.OAuth
 	MCPResource   string
+	MCPSecret     string
 
 	pages map[string]*template.Template
 }
@@ -58,6 +59,7 @@ func (a *App) Handler() http.Handler {
 		mux.HandleFunc("POST /oauth/token", a.oauthToken)
 		mux.HandleFunc("POST /oauth/revoke", a.oauthRevoke)
 		mux.HandleFunc("GET /oauth/session", a.oauthSession)
+		mux.HandleFunc("POST /oauth/session", a.oauthExchange)
 		mux.HandleFunc("POST /oauth/connections/{id}/revoke", a.oauthRevokeConnection)
 	}
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))

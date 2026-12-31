@@ -2,6 +2,7 @@
 //! different computer, so a local path has no use.
 
 use std::collections::{BTreeSet, HashSet};
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
@@ -12,13 +13,26 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use shelf_core::checks::{self, DEFAULT_LIMITS, Limits, Upload};
-use shelf_core::client::{SiteChange, SiteKind, Visibility};
+use shelf_core::client::{self, SiteChange, SiteKind, Visibility};
 use shelf_core::pack::pack;
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 
-use crate::key::Shelf;
+use crate::Shelf;
 use crate::tools::check_info;
+
+/// Returned when files were already uploaded, so the caller must not trigger
+/// an automatic OAuth retry or hide the partial-success message.
+#[derive(Debug)]
+pub(super) struct PartialUploadError(pub String);
+
+impl fmt::Display for PartialUploadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PartialUploadError {}
 
 /// Checks, uploads and fetches share the memory limit. Two uploads must
 /// not both find a new path free.
@@ -86,13 +100,12 @@ pub(super) struct UploadArgs {
     description: Option<String>,
 }
 
-pub(super) fn check(shelf: &Shelf, args: CheckArgs) -> Result<Value> {
-    // The same as `shelf check`: the defaults when there is no key or no answer.
-    let (limits, from) = match shelf
-        .connect()
-        .and_then(|(client, key)| client.limits(&key))
-    {
+pub(super) fn check(shelf: &Shelf, token: &str, args: CheckArgs) -> Result<Value> {
+    // Use defaults only when the server is unreachable; propagate auth refusals.
+    let client = shelf.client()?;
+    let (limits, from) = match client.limits(token) {
         Ok(limits) => (limits, "server"),
+        Err(e) if client::is_unauthorized(&e) || client::is_forbidden(&e) => return Err(e),
         Err(_) => (DEFAULT_LIMITS, "defaults"),
     };
     let up = run_checks(args.kind, args.files, &limits, args.allow_secrets)?;
@@ -113,10 +126,10 @@ pub(super) fn check(shelf: &Shelf, args: CheckArgs) -> Result<Value> {
     }))
 }
 
-pub(super) fn upload(shelf: &Shelf, args: UploadArgs) -> Result<Value> {
+pub(super) fn upload(shelf: &Shelf, token: &str, args: UploadArgs) -> Result<Value> {
     check_info(args.name.as_deref(), args.description.as_deref())?; // before the upload, not after
-    let (client, key) = shelf.connect()?;
-    let limits = client.limits(&key)?;
+    let client = shelf.client()?;
+    let limits = client.limits(token)?;
     let mut up = run_checks(args.kind, args.files, &limits, args.allow_secrets)?;
     if !up.errors.is_empty() {
         bail!(
@@ -132,7 +145,7 @@ pub(super) fn upload(shelf: &Shelf, args: UploadArgs) -> Result<Value> {
     }
     let archive = pack(&up, limits.packed)?;
     up.data = Vec::new(); // free it before the upload
-    let old = client.check_path(&key, &args.path)?;
+    let old = client.check_path(token, &args.path)?;
     if let Some(site) = old.as_ref().filter(|_| !args.replace) {
         bail!(
             "Nothing was uploaded. A Site is at this path: {}. To replace all its files, ask the Owner, then set replace to true. It is {}, and the new files will be too. Archived: {}.",
@@ -146,7 +159,7 @@ pub(super) fn upload(shelf: &Shelf, args: UploadArgs) -> Result<Value> {
         Kind::Folder => SiteKind::Folder,
     };
     let mut site = client.upload(
-        &key,
+        token,
         &args.path,
         kind,
         archive,
@@ -155,9 +168,23 @@ pub(super) fn upload(shelf: &Shelf, args: UploadArgs) -> Result<Value> {
     )?;
     if args.name.is_some() || args.description.is_some() {
         let info = SiteChange::info(args.name, args.description);
-        site = client
-            .change_site(&key, &args.path, info)
-            .context("The files are uploaded, but the name and the description are not saved.")?;
+        site = match client.change_site(token, &args.path, info) {
+            Ok(site) => site,
+            Err(e) => {
+                let detail = if client::is_unauthorized(&e) {
+                    "Your Shelf login ended or was cancelled. Check the Site with shelf_info and update the name or description after reconnecting.".to_string()
+                } else {
+                    e.chain()
+                        .map(|c| c.to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                return Err(PartialUploadError(format!(
+                    "The files are uploaded, but the name and the description are not saved.\n{detail}"
+                ))
+                .into());
+            }
+        };
     }
     let mut result = json!({
         "site": site,

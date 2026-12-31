@@ -1,9 +1,53 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{fmt, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use shelf_core::util::now;
+
+/// A secret shared only between shelf-mcp and the Shelf server.
+#[derive(Clone)]
+pub(super) struct Secret(String);
+
+impl Secret {
+    pub fn parse(raw: &str) -> Result<Self> {
+        if !(32..=256).contains(&raw.len()) || !raw.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+            bail!("SHELF_MCP_SECRET must be 32 to 256 printable ASCII characters with no spaces.");
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret([redacted])")
+    }
+}
+
+/// A short-lived API credential issued by Shelf for one verified MCP request.
+/// Never serialized or printed.
+#[derive(Clone)]
+pub(super) struct ApiToken(String);
+
+impl ApiToken {
+    pub fn new(token: String) -> Self {
+        Self(token)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ApiToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApiToken([redacted])")
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Settings {
@@ -11,6 +55,7 @@ pub(super) struct Settings {
     pub issuer: String,
     pub bind: SocketAddr,
     pub public_url: Url,
+    pub secret: Secret,
 }
 
 impl Settings {
@@ -21,14 +66,16 @@ impl Settings {
             _ => {}
         }
         let read = |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.into());
+        let secret = std::env::var("SHELF_MCP_SECRET").unwrap_or_default();
         Self::parse(
             &read("SHELF_MCP_URL", "http://localhost:8081/mcp"),
             &read("SHELF_MCP_BIND", "127.0.0.1:8081"),
             &read("SHELF_URL", "http://localhost:8080"),
+            &secret,
         )
     }
 
-    pub fn parse(resource: &str, bind: &str, issuer: &str) -> Result<Self> {
+    pub fn parse(resource: &str, bind: &str, issuer: &str, secret: &str) -> Result<Self> {
         let public_url = safe_url(resource)?;
         if public_url.path() != "/mcp" {
             bail!("SHELF_MCP_URL must end in /mcp.");
@@ -43,11 +90,13 @@ impl Settings {
         if public_url.scheme() == "http" && !bind.ip().is_loopback() {
             bail!("Local HTTP must bind to a loopback address.");
         }
+        let secret = Secret::parse(secret)?;
         Ok(Self {
             resource: public_url.to_string(),
             issuer: issuer_url.origin().ascii_serialization(),
             bind,
             public_url,
+            secret,
         })
     }
 
@@ -118,6 +167,22 @@ impl Identity {
     }
 }
 
+pub(super) struct VerifiedSession {
+    pub identity: Identity,
+    pub api_token: ApiToken,
+}
+
+#[derive(Deserialize)]
+struct ExchangeResponse {
+    iss: String,
+    sub: String,
+    aud: String,
+    scope: String,
+    expires_at: i64,
+    api_token: String,
+    api_expires_at: i64,
+}
+
 pub(super) fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -126,19 +191,27 @@ pub(super) fn http_client() -> Result<reqwest::Client> {
         .build()?)
 }
 
-// Tokens are opaque. Verify online with the configured issuer on every request,
-// so revoked grants stop working without a local token-cache delay.
+// Tokens are opaque. Verify online with the configured issuer on every request
+// and exchange for a short-lived API credential, so revoked grants stop working
+// without a local token-cache delay.
 pub(super) async fn verify(
     config: &Settings,
     http: &reqwest::Client,
     token: &str,
-) -> Result<Option<Identity>> {
+) -> Result<Option<VerifiedSession>> {
     let mut endpoint = Url::parse(&format!("{}/oauth/session", config.issuer))?;
     endpoint
         .query_pairs_mut()
         .append_pair("resource", &config.resource);
-    let mut response = http.get(endpoint).bearer_auth(token).send().await?;
-    if matches!(response.status().as_u16(), 401 | 403) {
+    let mut response = http
+        .post(endpoint)
+        .bearer_auth(token)
+        .header("X-Shelf-MCP-Secret", config.secret.as_str())
+        .send()
+        .await?;
+    // 401 means the app's OAuth token is invalid, expired, or revoked.
+    // 403 (bad MCP secret) and 5xx are server/config errors -> 503 to the app.
+    if response.status().as_u16() == 401 {
         return Ok(None);
     }
     if !response.status().is_success() {
@@ -151,7 +224,23 @@ pub(super) async fn verify(
         }
         bytes.extend_from_slice(&chunk);
     }
-    let identity: Identity =
+    let exchanged: ExchangeResponse =
         serde_json::from_slice(&bytes).context("Invalid authorization response.")?;
-    Ok(config.accepts(&identity).then_some(identity))
+    let identity = Identity {
+        iss: exchanged.iss,
+        sub: exchanged.sub,
+        aud: exchanged.aud,
+        scope: exchanged.scope,
+        expires_at: exchanged.expires_at,
+    };
+    if !config.accepts(&identity)
+        || exchanged.api_token.is_empty()
+        || exchanged.api_expires_at <= now()
+    {
+        return Ok(None);
+    }
+    Ok(Some(VerifiedSession {
+        identity,
+        api_token: ApiToken::new(exchanged.api_token),
+    }))
 }

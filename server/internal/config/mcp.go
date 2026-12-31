@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func configureMCP(c *Config, resource string) error {
+func configureMCP(c *Config, resource, secret string) error {
 	if resource == "" {
 		return nil
 	}
@@ -18,8 +18,24 @@ func configureMCP(c *Config, resource string) error {
 	if err != nil || !safeOAuthURL(issuer) {
 		return fmt.Errorf("MCP login requires HTTPS ADMIN_URL; only loopback hosts can use HTTP")
 	}
+	if !validMCPSecret(secret) {
+		return fmt.Errorf("MCP_EXCHANGE_SECRET must be 32 to 256 printable ASCII characters with no spaces")
+	}
 	c.MCPResourceURL = resource
+	c.MCPExchangeSecret = secret
 	return nil
+}
+
+func validMCPSecret(s string) bool {
+	if len(s) < 32 || len(s) > 256 {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func safeOAuthURL(u *url.URL) bool {

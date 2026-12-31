@@ -23,6 +23,7 @@ services:
       UPLOAD_MAX_UNPACKED_BYTES: ${UPLOAD_MAX_UNPACKED_BYTES:-52428800}
       UPLOAD_TIMEOUT_SECONDS: ${UPLOAD_TIMEOUT_SECONDS:-120}
       MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:?Set MCP_RESOURCE_URL in .env}
+      MCP_EXCHANGE_SECRET: ${MCP_EXCHANGE_SECRET:?Set MCP_EXCHANGE_SECRET in .env}
     volumes:
       - data:/data
     read_only: true
@@ -47,8 +48,7 @@ services:
     environment:
       SHELF_MCP_URL: ${MCP_RESOURCE_URL}
       SHELF_URL: ${ADMIN_URL}
-    volumes:
-      - mcp-data:/data # only the MCP's key
+      SHELF_MCP_SECRET: ${MCP_EXCHANGE_SECRET:?Set MCP_EXCHANGE_SECRET in .env}
     tmpfs:
       - /tmp:size=64m,mode=1777 # the files of an upload, during the checks
     mem_limit: 256m
@@ -66,4 +66,3 @@ services:
 
 volumes:
   data:
-  mcp-data:

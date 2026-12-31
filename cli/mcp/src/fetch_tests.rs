@@ -5,28 +5,16 @@ use super::*;
 use crate::fetch::{self, Budget, FetchArgs, FilesArgs};
 use support::*;
 
-fn tools(requests: Vec<(&'static str, Vec<u8>)>) -> (Tools, (tempfile::TempDir, Server)) {
+fn tools(requests: Vec<(&'static str, Vec<u8>)>) -> (Tools, Server) {
     let server = server(requests);
-    let dir = tempfile::tempdir().unwrap();
-    let key_file = dir.path().join("key.json");
-    std::fs::write(
-        &key_file,
-        json!({
-            "server": server.url,
-            "key": "test",
-            "device_name": "Shelf MCP",
-            "expires_at": 0,
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let shelf = Shelf::new(server.url.clone(), key_file);
-    (Tools::new(Arc::new(shelf)), (dir, server))
+    let shelf = Shelf::new(server.url.clone());
+    (Tools::new(Arc::new(shelf)), server)
 }
 
 fn read_only(open: &Arc<()>) -> Extension<Parts> {
     let (mut parts, _) = axum::http::Request::new(()).into_parts();
     parts.extensions.insert(Arc::downgrade(open));
+    parts.extensions.insert(ApiToken::new("test".into()));
     parts.extensions.insert(Identity {
         iss: "test".into(),
         sub: "1".into(),
@@ -236,7 +224,7 @@ fn omitted_large_images_do_not_use_the_content_budget() {
         ("limits", limits()),
         ("sites/news/archive", archive("folder", &data)),
     ]);
-    let get = |input| fetch::download(&tools.shelf, args(input).0, fetch::BUDGET);
+    let get = |input| fetch::download(&tools.shelf, "test", args(input).0, fetch::BUDGET);
     for input in [
         json!({"path":"news"}),
         json!({"path":"news","file":"a.png"}),
@@ -275,7 +263,7 @@ fn oversized_text_with_split_characters_is_not_binary() {
         ("sites/news/files/text", file(&text)),
     ]);
     for input in [json!({"path":"news"}), json!({"path":"news","file":"text"})] {
-        let err = fetch::download(&tools.shelf, args(input).0, fetch::BUDGET).unwrap_err();
+        let err = fetch::download(&tools.shelf, "test", args(input).0, fetch::BUDGET).unwrap_err();
         assert!(err.to_string().contains("shelf_list_files"), "{err}");
     }
 }
@@ -293,7 +281,7 @@ fn source_and_serialized_limits_are_independent() {
     };
     let fetch = |budget| {
         let (tools, _server) = make();
-        fetch::download(&tools.shelf, args(json!({"path":"news"})).0, budget)
+        fetch::download(&tools.shelf, "test", args(json!({"path":"news"})).0, budget)
     };
     let reply = fetch(Budget {
         source: 2,

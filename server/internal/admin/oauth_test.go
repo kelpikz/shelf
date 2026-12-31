@@ -38,6 +38,7 @@ func oauthAppAs(t *testing.T, identity auth.Identity) (http.Handler, *http.Cooki
 	a := New(owner, 1, adminURL, filesURL, &fakeGitHub{id: identity}, sessions, auth.NewCLI(db), sites.New(db, dir))
 	a.OAuth = auth.NewOAuth(db)
 	a.MCPResource = "http://localhost:8081/mcp"
+	a.MCPSecret = strings.Repeat("s", 32)
 	return a.Handler(), &http.Cookie{Name: sessionCookie, Value: token}, sess.CSRF
 }
 
@@ -365,5 +366,81 @@ func TestOAuthConsentSaysWhatTheScopeAllows(t *testing.T) {
 		if tc.code == 200 && !strings.Contains(w.Body.String(), read) {
 			t.Errorf("scope %q does not say that the app can read files: %s", tc.scope, w.Body)
 		}
+	}
+}
+
+func TestOAuthExchangeRequiresMCPSecretAndNeverLeaksOnGet(t *testing.T) {
+	h, c, csrf := oauthApp(t)
+	client := localClient(t, h)
+	r := httptest.NewRequest("GET", adminURL+"/oauth/authorize?"+authorizationQuery(client).Encode(), nil)
+	r.AddCookie(c)
+	body, _ := io.ReadAll(do(h, r).Body)
+	match := regexp.MustCompile(`name="request" value="([^"]+)"`).FindSubmatch(body)
+	if len(match) != 2 {
+		t.Fatal("consent page missing")
+	}
+	approve := formRequest("/oauth/authorize", url.Values{"request": {string(match[1])}, "csrf": {csrf}, "decision": {"approve"}})
+	approve.Header.Set("Origin", adminURL)
+	approve.AddCookie(c)
+	redirect, _ := url.Parse(do(h, approve).Header.Get("Location"))
+	resp := do(h, formRequest("/oauth/token", url.Values{"grant_type": {"authorization_code"}, "client_id": {client}, "code": {redirect.Query().Get("code")}, "redirect_uri": {"http://localhost:8091/callback"}, "resource": {"http://localhost:8081/mcp"}, "code_verifier": {strings.Repeat("v", 43)}}))
+	var tokens auth.OAuthTokens
+	if err := json.NewDecoder(resp.Body).Decode(&tokens); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionURL := adminURL + "/oauth/session?resource=" + url.QueryEscape("http://localhost:8081/mcp")
+	// GET /oauth/session never returns api_token.
+	getReq := httptest.NewRequest("GET", sessionURL, nil)
+	getReq.Header.Set("Authorization", "Bearer "+tokens.AccessToken)
+	getResp := do(h, getReq)
+	var getBody map[string]any
+	json.NewDecoder(getResp.Body).Decode(&getBody)
+	if getResp.StatusCode != 200 || getBody["api_token"] != nil {
+		t.Fatalf("GET /oauth/session: %d %v", getResp.StatusCode, getBody)
+	}
+
+	// POST /oauth/session requires the exact MCP secret.
+	for _, secret := range []string{"", "wrong-secret"} {
+		req := httptest.NewRequest("POST", sessionURL, nil)
+		req.Header.Set("Authorization", "Bearer "+tokens.AccessToken)
+		if secret != "" {
+			req.Header.Set("X-Shelf-MCP-Secret", secret)
+		}
+		if resp := do(h, req); resp.StatusCode != 403 {
+			t.Fatalf("secret %q: got %d, want 403", secret, resp.StatusCode)
+		}
+	}
+	dupSecret := httptest.NewRequest("POST", sessionURL, nil)
+	dupSecret.Header.Set("Authorization", "Bearer "+tokens.AccessToken)
+	dupSecret.Header.Add("X-Shelf-MCP-Secret", strings.Repeat("s", 32))
+	dupSecret.Header.Add("X-Shelf-MCP-Secret", strings.Repeat("s", 32))
+	if resp := do(h, dupSecret); resp.StatusCode != 403 {
+		t.Fatalf("duplicate secret: got %d, want 403", resp.StatusCode)
+	}
+
+	// Valid secret + valid token returns an exchanged API credential.
+	okReq := httptest.NewRequest("POST", sessionURL, nil)
+	okReq.Header.Set("Authorization", "Bearer "+tokens.AccessToken)
+	okReq.Header.Set("X-Shelf-MCP-Secret", strings.Repeat("s", 32))
+	okResp := do(h, okReq)
+	var exchanged struct {
+		Scope        string `json:"scope"`
+		APIToken     string `json:"api_token"`
+		APIExpiresAt int64  `json:"api_expires_at"`
+	}
+	if err := json.NewDecoder(okResp.Body).Decode(&exchanged); err != nil {
+		t.Fatal(err)
+	}
+	if okResp.StatusCode != 200 || !auth.IsAPIToken(exchanged.APIToken) || exchanged.APIExpiresAt == 0 || exchanged.Scope != auth.ScopeRead {
+		t.Fatalf("exchange: %d %+v", okResp.StatusCode, exchanged)
+	}
+
+	// Valid secret + bad OAuth token returns 401 (distinct from 403 bad secret).
+	badToken := httptest.NewRequest("POST", sessionURL, nil)
+	badToken.Header.Set("Authorization", "Bearer bad-token")
+	badToken.Header.Set("X-Shelf-MCP-Secret", strings.Repeat("s", 32))
+	if resp := do(h, badToken); resp.StatusCode != 401 {
+		t.Fatalf("bad token: got %d, want 401", resp.StatusCode)
 	}
 }

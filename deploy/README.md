@@ -121,10 +121,11 @@ The MCP is a second container, and it starts together with shelf. It lets an AI 
 ### Set it up
 
 1. Make a DNS record for a third host, for example `files-mcp.ajitha.fyi`, and get its HTTPS certificate.
-2. Set the address in `.env`:
+2. Set the MCP address and a random shared secret in `.env` (make a secret with `openssl rand -hex 32`):
 
    ```sh
    MCP_RESOURCE_URL=https://files-mcp.ajitha.fyi/mcp
+   MCP_EXCHANGE_SECRET=<your-random-secret>
    ```
 
 3. Add the host to nginx. Put the `limit_req_zone` line in the `http` block:
@@ -203,16 +204,23 @@ All apps use the same address: `https://files-mcp.ajitha.fyi/mcp`. The app regis
 - **ChatGPT, Gemini, and other apps:** find the page for a custom MCP server or a custom connector, and give it the address.
 
 Shelf shows an approval page. Read where the access goes before you approve, because any app can call itself "Claude".
-Then ask the app: "Log in to Shelf". Open the address that it shows, and type the code.
+After you approve once, the app can list and manage Sites immediately. No second CLI login is needed.
 
 If the app says that Shelf does not know it, remove Shelf from the app and add it again.
 Shelf forgets an app that you do not approve in one day.
 
 An app that cannot register itself cannot connect.
 
-The key of the MCP is in the `shelf_mcp-data` volume. A redeploy keeps it. You do not need a backup of it.
-To stop only the MCP, run `docker compose stop mcp`. To cancel access, use the Admin page:
-cancel the app under **MCP connections**, or the "Shelf MCP" key.
+The MCP container is stateless and uses no persistent data volume.
+To stop only the MCP, run `docker compose stop mcp`. To cancel access for one app, open the Admin page and select **Cancel** under **MCP connections**.
+
+### Upgrade from an older MCP with a CLI key
+
+1. Add `MCP_EXCHANGE_SECRET` to `.env` (generate one with `openssl rand -hex 32`).
+2. Deploy the Go `shelf` server first, then rebuild and start `mcp`.
+3. Open the Admin page and cancel the old MCP CLI key (for example "Shelf MCP"). `logout-all` does not cancel CLI keys.
+4. Refresh the Shelf connector in ChatGPT or Claude so the removed login tools disappear.
+5. Optionally remove the unused old volume with `docker volume rm shelf_mcp-data`. Never run `docker compose down -v`, because `-v` also deletes `shelf_data` (your SQLite database and all Site files).
 
 ## Stop or update shelf
 
@@ -233,7 +241,7 @@ docker compose down
 
 Do not add `--volumes` or `-v`. Those flags delete the database and all Site files.
 
-If your `.env` is from before the MCP, first add `MCP_RESOURCE_URL`. Without it, all `docker compose` commands stop with an error, and the running containers continue.
+If your `.env` is from before the MCP, first add `MCP_RESOURCE_URL` and `MCP_EXCHANGE_SECRET`. Without them, all `docker compose` commands stop with an error, and the running containers continue.
 
 To update, build or load the new images, then run:
 

@@ -79,7 +79,7 @@ shelf fetch notes/index.html      # download one file to ./index.html
 
 ### Deploy
 
-The server and the MCP run as two Docker images, behind your own HTTPS proxy. Each one has its own data volume. See [deploy/README.md](deploy/README.md) for the steps.
+The server and the MCP run as two Docker images, behind your own HTTPS proxy. Only the server uses a data volume; the MCP is stateless. See [deploy/README.md](deploy/README.md) for the steps.
 
 You need:
 

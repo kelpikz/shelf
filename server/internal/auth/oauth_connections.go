@@ -40,8 +40,13 @@ func (o *OAuth) Connections(ctx context.Context) ([]OAuthConnection, error) {
 
 // RevokeConnection requires an Owner browser session at the caller.
 func (o *OAuth) RevokeConnection(ctx context.Context, id string) error {
-	_, err := o.db.ExecContext(ctx, "UPDATE oauth_grants SET revoked=1 WHERE id=?", id)
-	return err
+	if _, err := o.db.ExecContext(ctx, "UPDATE oauth_grants SET revoked=1 WHERE id=?", id); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	o.dropGrantTokensLocked(id)
+	o.mu.Unlock()
+	return nil
 }
 
 // RevokeAll ends every connection and drops the waiting requests and codes,
@@ -65,5 +70,9 @@ func (o *OAuth) RevokeAll(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return n, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	o.apiTokens = nil
+	return n, nil
 }

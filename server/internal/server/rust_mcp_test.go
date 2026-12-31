@@ -15,9 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -34,9 +32,9 @@ const mcpResource = "https://mcp.example.com/mcp"
 // mcpTest is a real server and a real shelf-mcp program that uses it.
 type mcpTest struct {
 	*testServer
-	url     string // the admin host
-	mcp     string // the address of shelf-mcp
-	keyFile string
+	oauth *auth.OAuth
+	url   string // the admin host
+	mcp   string // the address of shelf-mcp
 }
 
 // newMCP needs the built program: set SHELF_MCP_TEST_BIN to its absolute path.
@@ -52,17 +50,25 @@ func newMCP(t *testing.T) *mcpTest {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	oauth := auth.NewOAuth(db)
 	m := &mcpTest{
 		testServer: &testServer{sites: sites.New(db, dir), sessions: auth.NewSessions(db), cli: auth.NewCLI(db)},
-		keyFile:    filepath.Join(t.TempDir(), "key.json"),
+		oauth:      oauth,
 	}
 	m.cli.PollEvery = 0
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.h.ServeHTTP(w, r) }))
 	t.Cleanup(fixture.Close)
 	m.url = fixture.URL
-	cfg := config.Config{OwnerEmail: owner, OwnerGitHubID: 1, AdminURL: m.url, FilesURL: filesURL, DataDir: dir,
-		MCPResourceURL: mcpResource}
-	m.h = New(cfg, fakeGitHub{}, m.sessions, m.cli, m.sites, auth.NewOAuth(db))
+	cfg := config.Config{
+		OwnerEmail:        owner,
+		OwnerGitHubID:     1,
+		AdminURL:          m.url,
+		FilesURL:          filesURL,
+		DataDir:           dir,
+		MCPResourceURL:    mcpResource,
+		MCPExchangeSecret: testMCPSecret,
+	}
+	m.h = New(cfg, fakeGitHub{}, m.sessions, m.cli, m.sites, oauth)
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -73,9 +79,13 @@ func newMCP(t *testing.T) *mcpTest {
 	m.mcp = "http://" + bind
 	cmd := exec.Command(binary)
 	cmd.Dir = t.TempDir() // no .env here
-	cmd.Env = append(os.Environ(), "SHELF_URL="+m.url, "SHELF_MCP_URL="+mcpResource, "SHELF_MCP_BIND="+bind,
-		"SHELF_MCP_KEY_FILE="+m.keyFile,
-		"NO_PROXY=*", "no_proxy=*", "HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY=")
+	cmd.Env = append(os.Environ(),
+		"SHELF_URL="+m.url,
+		"SHELF_MCP_URL="+mcpResource,
+		"SHELF_MCP_BIND="+bind,
+		"SHELF_MCP_SECRET="+testMCPSecret,
+		"NO_PROXY=*", "no_proxy=*", "HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY=",
+	)
 	var logs bytes.Buffer
 	cmd.Stderr = &logs
 	if err := cmd.Start(); err != nil {
@@ -99,9 +109,14 @@ func newMCP(t *testing.T) *mcpTest {
 	return nil
 }
 
+type oauthConn struct {
+	clientID string
+	tokens   auth.OAuthTokens
+}
+
 // connect does the OAuth login of an AI app, with the Owner's approval, and
-// gives the access token.
-func (m *mcpTest) connect(t *testing.T, scope string) string {
+// returns its client ID and tokens.
+func (m *mcpTest) connectConn(t *testing.T, scope string) oauthConn {
 	t.Helper()
 	cookie, csrf := m.login(t)
 	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -148,7 +163,12 @@ func (m *mcpTest) connect(t *testing.T, scope string) string {
 		"grant_type": {"authorization_code"}, "client_id": {client}, "redirect_uri": {callback}, "resource": {mcpResource},
 		"code": {back.Query().Get("code")}, "code_verifier": {verifier},
 	}, false))
-	return tokens.AccessToken
+	return oauthConn{clientID: client, tokens: tokens}
+}
+
+func (m *mcpTest) connect(t *testing.T, scope string) string {
+	t.Helper()
+	return m.connectConn(t, scope).tokens.AccessToken
 }
 
 type toolResult struct {
@@ -164,13 +184,9 @@ func (r toolResult) text() string {
 	return r.Content[0].Text
 }
 
-func (m *mcpTest) call(t *testing.T, token, tool string, args map[string]any) toolResult {
+func (m *mcpTest) rpc(t *testing.T, token, method string, params map[string]any) (*http.Response, []byte) {
 	t.Helper()
-	params := map[string]any{"name": tool}
-	if args != nil {
-		params["arguments"] = args
-	}
-	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	r, _ := http.NewRequest("POST", m.mcp+"/mcp", bytes.NewReader(b))
 	r.Host = "mcp.example.com"
 	r.Header.Set("Authorization", "Bearer "+token)
@@ -183,6 +199,16 @@ func (m *mcpTest) call(t *testing.T, token, tool string, args map[string]any) to
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
+	return resp, raw
+}
+
+func (m *mcpTest) call(t *testing.T, token, tool string, args map[string]any) toolResult {
+	t.Helper()
+	params := map[string]any{"name": tool}
+	if args != nil {
+		params["arguments"] = args
+	}
+	resp, raw := m.rpc(t, token, "tools/call", params)
 	var reply struct {
 		Result toolResult
 		Error  any
@@ -191,6 +217,21 @@ func (m *mcpTest) call(t *testing.T, token, tool string, args map[string]any) to
 		t.Fatalf("%s: %d %s", tool, resp.StatusCode, raw)
 	}
 	return reply.Result
+}
+
+func (m *mcpTest) callStatus(t *testing.T, token, tool string, args map[string]any, wantStatus int, wantWWWAuth string) {
+	t.Helper()
+	params := map[string]any{"name": tool}
+	if args != nil {
+		params["arguments"] = args
+	}
+	resp, raw := m.rpc(t, token, "tools/call", params)
+	if resp.StatusCode != wantStatus {
+		t.Fatalf("%s: got HTTP %d %s, want %d", tool, resp.StatusCode, raw, wantStatus)
+	}
+	if wantWWWAuth != "" && !strings.Contains(resp.Header.Get("WWW-Authenticate"), wantWWWAuth) {
+		t.Fatalf("%s: WWW-Authenticate %q missing %q", tool, resp.Header.Get("WWW-Authenticate"), wantWWWAuth)
+	}
 }
 
 // ok is a call that must work.
@@ -211,109 +252,93 @@ func (m *mcpTest) refused(t *testing.T, token, tool string, args map[string]any,
 	}
 }
 
-// shelfLogin logs shelf-mcp in to the server with the Owner's approval.
-func (m *mcpTest) shelfLogin(t *testing.T, token string) {
-	t.Helper()
-	start := m.ok(t, token, "shelf_login", nil)
-	if start["verification_uri"] != m.url+"/cli/approve" {
-		t.Fatalf("login: %v", start)
-	}
-	if err := m.cli.Approve(context.Background(), start["user_code"].(string), ""); err != nil {
-		t.Fatal(err)
-	}
-	if done := m.ok(t, token, "shelf_login_finish", nil); done["status"] != "logged_in" || done["device_name"] != "Shelf MCP" {
-		t.Fatalf("finish: %v", done)
-	}
-}
-
-func TestRustMCPLogin(t *testing.T) {
+func TestRustMCPAuthAndIsolation(t *testing.T) {
 	m := newMCP(t)
 	ctx := context.Background()
-	token := m.connect(t, "shelf:read shelf:write")
+	m.publish(t, "notes", map[string]string{"index.html": "hi"})
 
-	if s := m.ok(t, token, "shelf_status", nil); s["authenticated"] != true || s["logged_in"] != false || s["server"] != m.url {
-		t.Fatalf("status before login: %v", s)
+	// Zero CLI keys exist; both read-only and write OAuth connections work immediately.
+	reader := m.connectConn(t, "shelf:read")
+	writer := m.connectConn(t, "shelf:read shelf:write")
+	if keys, err := m.cli.Keys(ctx); err != nil || len(keys) != 0 {
+		t.Fatalf("unexpected CLI keys: %v %v", keys, err)
 	}
-	m.refused(t, token, "shelf_list", nil, "shelf_login")
-	m.refused(t, token, "shelf_login_finish", nil, "No login is open")
 
-	start := m.ok(t, token, "shelf_login", nil)
-	if err := m.cli.Deny(ctx, start["user_code"].(string)); err != nil {
+	// Tool discovery exposes only the 11 retained tools.
+	resp, raw := m.rpc(t, reader.tokens.AccessToken, "tools/list", map[string]any{})
+	if resp.StatusCode != 200 {
+		t.Fatalf("tools/list: %d %s", resp.StatusCode, raw)
+	}
+	var listed struct {
+		Result struct {
+			Tools []struct{ Name string }
+		}
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
 		t.Fatal(err)
 	}
-	m.refused(t, token, "shelf_login_finish", nil, "denied")
+	names := make([]string, 0, len(listed.Result.Tools))
+	for _, tool := range listed.Result.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	wantTools := []string{
+		"shelf_check",
+		"shelf_delete",
+		"shelf_fetch",
+		"shelf_info",
+		"shelf_list",
+		"shelf_list_files",
+		"shelf_set_archived",
+		"shelf_set_info",
+		"shelf_set_visibility",
+		"shelf_status",
+		"shelf_upload",
+	}
+	if !slices.Equal(names, wantTools) {
+		t.Fatalf("tools/list: got %v, want %v", names, wantTools)
+	}
 
-	// shelf_login checks an open login: the same code while it waits, a new
-	// code after a denial, and the key after an approval.
-	start = m.ok(t, token, "shelf_login", nil)
-	if again := m.ok(t, token, "shelf_login", nil); again["user_code"] != start["user_code"] {
-		t.Fatalf("a second shelf_login changed the code: %v", again)
+	// Status reports the connection and server with no credentials or CLI key fields.
+	status := m.call(t, reader.tokens.AccessToken, "shelf_status", nil)
+	if s := status.StructuredContent; s["authenticated"] != true || s["server"] != m.url || s["scope"] != "shelf:read" || s["logged_in"] != nil {
+		t.Fatalf("status: %v", s)
 	}
-	if err := m.cli.Deny(ctx, start["user_code"].(string)); err != nil {
-		t.Fatal(err)
-	}
-	next := m.ok(t, token, "shelf_login", nil)
-	if next["user_code"] == start["user_code"] {
-		t.Fatal("shelf_login gave a denied code again")
-	}
-	if err := m.cli.Approve(ctx, next["user_code"].(string), ""); err != nil {
-		t.Fatal(err)
-	}
-	if done := m.ok(t, token, "shelf_login", nil); done["status"] != "logged_in" {
-		t.Fatalf("shelf_login after the approval: %v", done)
+	if strings.Contains(status.text(), reader.tokens.AccessToken) || strings.Contains(status.text(), testMCPSecret) {
+		t.Fatal("status leaked a credential")
 	}
 
-	m.shelfLogin(t, token)
-	m.shelfLogin(t, token) // replaces the first key
-	keys, err := m.cli.Keys(ctx)
-	if err != nil || len(keys) != 1 {
-		t.Fatalf("keys after two logins: %v %v", keys, err)
-	}
-	saved, err := os.ReadFile(m.keyFile)
+	// Raw MCP token cannot call the public Sites API directly.
+	directReq, _ := http.NewRequest("GET", m.url+"/api/v1/sites", nil)
+	directReq.Header.Set("Authorization", "Bearer "+writer.tokens.AccessToken)
+	directResp, err := http.DefaultClient.Do(directReq)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(m.keyFile); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
-		t.Fatalf("key file: %v %v", info, err)
-	}
-	var file struct{ Key string }
-	if err := json.Unmarshal(saved, &file); err != nil || !strings.HasPrefix(file.Key, auth.KeyPrefix) {
-		t.Fatalf("key file: %v", err)
+	directResp.Body.Close()
+	if directResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("direct Sites API with raw MCP token: got %d, want 401", directResp.StatusCode)
 	}
 
-	m.ok(t, token, "shelf_set_device_name", map[string]any{"name": "Droplet"})
-	status := m.call(t, token, "shelf_status", nil)
-	if s := status.StructuredContent; s["logged_in"] != true || s["device_name"] != "Droplet" {
-		t.Fatalf("status: %v", s)
+	// Reader lists Sites, writer changes Sites, and reader still cannot write (HTTP 403).
+	if sitesList := m.ok(t, reader.tokens.AccessToken, "shelf_list", nil)["sites"].([]any); len(sitesList) != 1 {
+		t.Fatalf("reader list: %v", sitesList)
 	}
-	if strings.Contains(status.text(), file.Key) || strings.Contains(status.text(), token) {
-		t.Fatal("status shows a credential")
-	}
+	m.ok(t, writer.tokens.AccessToken, "shelf_set_info", map[string]any{"path": "notes", "name": "Updated"})
+	m.callStatus(t, reader.tokens.AccessToken, "shelf_set_info", map[string]any{"path": "notes", "name": "Blocked"}, http.StatusForbidden, "insufficient_scope")
 
-	// The Owner cancels the key on the Admin page.
-	if err := m.cli.Revoke(ctx, keys[0].ID); err != nil {
+	// Revoking writer blocks writer with HTTP 401 while leaving reader working.
+	if err := m.oauth.Revoke(ctx, writer.tokens.RefreshToken, writer.clientID); err != nil {
 		t.Fatal(err)
 	}
-	if s := m.ok(t, token, "shelf_status", nil); s["logged_in"] != false {
-		t.Fatalf("status after cancel: %v", s)
-	}
-	m.refused(t, token, "shelf_list", nil, "Call shelf_login")
-
-	m.shelfLogin(t, token)
-	m.ok(t, token, "shelf_logout", nil)
-	if keys, _ := m.cli.Keys(ctx); len(keys) != 0 {
-		t.Fatalf("keys after logout: %v", keys)
-	}
-	if _, err := os.Stat(m.keyFile); !os.IsNotExist(err) {
-		t.Fatalf("key file after logout: %v", err)
-	}
+	m.callStatus(t, writer.tokens.AccessToken, "shelf_list", nil, http.StatusUnauthorized, "invalid_token")
+	m.ok(t, reader.tokens.AccessToken, "shelf_list", nil)
 }
 
 func TestRustMCPManagesSites(t *testing.T) {
 	m := newMCP(t)
 	ctx := context.Background()
 	token := m.connect(t, "shelf:write shelf:read") // the order does not matter
-	m.shelfLogin(t, token)
 	m.publish(t, "draft", map[string]string{"index.html": "draft"})
 	get := func() sites.Site {
 		t.Helper()
@@ -360,21 +385,17 @@ func TestRustMCPManagesSites(t *testing.T) {
 	m.refused(t, token, "shelf_set_info", path(map[string]any{"name": " "}), "cannot be empty")
 	m.refused(t, token, "shelf_info", map[string]any{"path": "missing"}, "No Site")
 
-	// A read-only connection sees Sites but changes nothing.
+	// A read-only connection sees Sites but gets HTTP 403 insufficient_scope on write tools.
 	reader := m.connect(t, "shelf:read")
 	m.ok(t, reader, "shelf_list", nil)
 	m.ok(t, reader, "shelf_info", path(nil))
 	for tool, args := range map[string]map[string]any{
-		"shelf_set_visibility":  path(map[string]any{"visibility": "public"}),
-		"shelf_set_archived":    path(map[string]any{"archived": true}),
-		"shelf_set_info":        path(map[string]any{"name": "x"}),
-		"shelf_delete":          path(map[string]any{"confirm_path": "draft"}),
-		"shelf_set_device_name": {"name": "x"},
-		"shelf_login":           nil,
-		"shelf_login_finish":    nil,
-		"shelf_logout":          nil,
+		"shelf_set_visibility": path(map[string]any{"visibility": "public"}),
+		"shelf_set_archived":   path(map[string]any{"archived": true}),
+		"shelf_set_info":       path(map[string]any{"name": "x"}),
+		"shelf_delete":         path(map[string]any{"confirm_path": "draft"}),
 	} {
-		m.refused(t, reader, tool, args, "can only read")
+		m.callStatus(t, reader, tool, args, http.StatusForbidden, "insufficient_scope")
 	}
 	if s := get(); s.Visibility != sites.Private || s.Archived || s.Name != "Koi pond" {
 		t.Fatalf("the read-only connection changed the Site: %+v", s)
@@ -406,13 +427,8 @@ func TestRustMCPUploads(t *testing.T) {
 		return m.ok(t, token, "shelf_check", obj{"kind": "folder", "files": files, "allow_secrets": allowSecrets})
 	}
 
-	// The checks need no login.
-	if c := check(false, text("index.html", "hi")); c["ready"] != true || c["limits_from"] != "defaults" {
-		t.Fatalf("check without a login: %v", c)
-	}
-	m.refused(t, token, "shelf_upload", args("folder", nil, text("index.html", "hi")), "shelf_login")
-	m.shelfLogin(t, token)
-	if c := check(false, text("index.html", "hi"), text(".env", "x")); c["limits_from"] != "server" || len(c["not_uploaded"].([]any)) != 1 {
+	// Checks get limits directly from the server with only the OAuth login.
+	if c := check(false, text("index.html", "hi"), text(".env", "x")); c["ready"] != true || c["limits_from"] != "server" || len(c["not_uploaded"].([]any)) != 1 {
 		t.Fatalf("check: %v", c)
 	}
 
@@ -480,15 +496,14 @@ func TestRustMCPUploads(t *testing.T) {
 	}
 
 	reader := m.connect(t, "shelf:read")
-	m.refused(t, reader, "shelf_upload", args("folder", obj{"replace": true}, index), "can only read")
+	m.callStatus(t, reader, "shelf_upload", args("folder", obj{"replace": true}, index), http.StatusForbidden, "insufficient_scope")
 }
 
 func TestRustMCPFetch(t *testing.T) {
 	m := newMCP(t)
 	ctx := context.Background()
 	type obj = map[string]any
-	m.shelfLogin(t, m.connect(t, "shelf:read shelf:write"))
-	reader := m.connect(t, "shelf:read") // a read-only connection can do all of this
+	reader := m.connect(t, "shelf:read") // a read-only connection works immediately with zero CLI keys
 
 	png := string([]byte{0x89, 'P', 'N', 'G', 0, 0xff, '\r', '\n'})
 	site := map[string]string{"index.html": "<h1>héllo</h1>", "css/a.css": "h1 {color: green}", "docs/x/y.txt": "deep\n"}

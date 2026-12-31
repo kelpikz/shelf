@@ -37,6 +37,7 @@ type Config struct {
 	UploadMaxUnpackedBytes int64
 	UploadTimeout          time.Duration
 	MCPResourceURL         string
+	MCPExchangeSecret      string
 }
 
 // Load reads the config. Values from a local .env file are used only when the
@@ -119,7 +120,7 @@ func Load() (Config, error) {
 	}
 	c.UploadTimeout = time.Duration(seconds) * time.Second
 
-	if err := configureMCP(&c, os.Getenv("MCP_RESOURCE_URL")); err != nil {
+	if err := configureMCP(&c, os.Getenv("MCP_RESOURCE_URL"), os.Getenv("MCP_EXCHANGE_SECRET")); err != nil {
 		return Config{}, err
 	}
 	return c, nil

@@ -203,3 +203,108 @@ func TestOAuthRevokeAll(t *testing.T) {
 		t.Errorf("waiting request still works: %v", err)
 	}
 }
+
+func TestOAuthExchangeForAPIAndRevocation(t *testing.T) {
+	o := newOAuthTest(t)
+	ctx := context.Background()
+	r, tokens := issueOAuth(t, o)
+
+	sess, apiToken, apiExp, err := o.ExchangeForAPI(ctx, tokens.AccessToken, r.Resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsAPIToken(apiToken) || len(apiToken) != len(OAuthAPIPrefix)+RandomTokenLen {
+		t.Fatalf("unexpected api token format: %q", apiToken)
+	}
+	if apiExp != o.Now().Add(o.ExchangeTTL).Unix() || sess.Scope != ScopeRead {
+		t.Fatalf("unexpected exchange result: exp=%d sess=%+v", apiExp, sess)
+	}
+	// CLI keys (49 chars) never match IsAPIToken (53 chars), even with a matching prefix.
+	if IsAPIToken(KeyPrefix + "api_" + strings.Repeat("a", 39)) {
+		t.Fatal("CLI-length key matched IsAPIToken")
+	}
+	if IsAPIToken(tokens.AccessToken) || IsAPIToken(tokens.RefreshToken) {
+		t.Fatal("OAuth token matched IsAPIToken")
+	}
+
+	got, err := o.CheckAPIToken(ctx, apiToken, r.Resource)
+	if err != nil || got.Scope != ScopeRead || got.Resource != r.Resource {
+		t.Fatalf("CheckAPIToken: %+v %v", got, err)
+	}
+	if _, err := o.CheckAPIToken(ctx, apiToken, "https://other.example/mcp"); !errors.Is(err, ErrOAuthGrant) {
+		t.Fatal("wrong audience accepted")
+	}
+	if _, err := o.CheckAPIToken(ctx, tokens.AccessToken, r.Resource); !errors.Is(err, ErrOAuthGrant) {
+		t.Fatal("raw MCP access token accepted as API token")
+	}
+	if _, err := o.CheckAPIToken(ctx, tokens.RefreshToken, r.Resource); !errors.Is(err, ErrOAuthGrant) {
+		t.Fatal("refresh token accepted as API token")
+	}
+
+	// Revocation immediately invalidates the exchanged API token.
+	if err := o.Revoke(ctx, tokens.RefreshToken, r.ClientID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.CheckAPIToken(ctx, apiToken, r.Resource); !errors.Is(err, ErrOAuthGrant) {
+		t.Fatal("revoked grant still accepted API token")
+	}
+
+	// Expiry is capped at both ExchangeTTL and the OAuth access token expiry.
+	_, tokens2 := issueOAuth(t, o)
+	_, apiToken2, _, err := o.ExchangeForAPI(ctx, tokens2.AccessToken, r.Resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := o.Now().Add(o.ExchangeTTL)
+	o.Now = func() time.Time { return now }
+	if _, err := o.CheckAPIToken(ctx, apiToken2, r.Resource); !errors.Is(err, ErrOAuthGrant) {
+		t.Fatal("expired API token accepted")
+	}
+
+	// Remaining access token lifetime shorter than ExchangeTTL caps apiExp.
+	now = o.Now().Add(o.AccessTTL - o.ExchangeTTL - time.Minute)
+	o.Now = func() time.Time { return now }
+	sess3, _, apiExp3, err := o.ExchangeForAPI(ctx, tokens2.AccessToken, r.Resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if apiExp3 != sess3.ExpiresAt {
+		t.Fatalf("apiExp %d != access expiry %d", apiExp3, sess3.ExpiresAt)
+	}
+
+	// RevokeAll clears all in-memory exchanged API tokens.
+	_, tokens3 := issueOAuth(t, o)
+	_, apiToken3, _, err := o.ExchangeForAPI(ctx, tokens3.AccessToken, r.Resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.RevokeAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.CheckAPIToken(ctx, apiToken3, r.Resource); !errors.Is(err, ErrOAuthGrant) {
+		t.Fatal("API token survived RevokeAll")
+	}
+}
+
+func TestBearerTokenParsing(t *testing.T) {
+	for _, tc := range []struct {
+		headers []string
+		want    string
+		ok      bool
+	}{
+		{[]string{"Bearer abc"}, "abc", true},
+		{[]string{"bearer abc"}, "abc", true},
+		{[]string{"BEARER abc"}, "abc", true},
+		{nil, "", false},
+		{[]string{"Bearer abc", "Bearer def"}, "", false},
+		{[]string{"Basic abc"}, "", false},
+		{[]string{"Bearer "}, "", false},
+		{[]string{"Bearer a b"}, "", false},
+		{[]string{"Bearer " + strings.Repeat("a", 257)}, "", false},
+	} {
+		got, ok := BearerToken(tc.headers)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("BearerToken(%q) = (%q, %v), want (%q, %v)", tc.headers, got, ok, tc.want, tc.ok)
+		}
+	}
+}

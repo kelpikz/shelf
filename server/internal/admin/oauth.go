@@ -19,8 +19,8 @@ import (
 const oauthNextCookie = "__Host-shelf_oauth_next"
 
 const (
-	scopeRead  = "shelf:read"
-	scopeWrite = "shelf:write"
+	scopeRead  = auth.ScopeRead
+	scopeWrite = auth.ScopeWrite
 )
 
 // oauthScope gives the scope in one fixed order. Each grant can read; write is optional.
@@ -35,7 +35,7 @@ func oauthScope(raw string) (string, bool) {
 }
 
 func canWrite(scope string) bool {
-	return slices.Contains(strings.Fields(scope), scopeWrite)
+	return auth.HasScope(scope, scopeWrite)
 }
 
 func (a *App) loginContinuation(r *http.Request) string {
@@ -356,15 +356,8 @@ func (a *App) oauthRevoke(w http.ResponseWriter, r *http.Request) {
 // oauthSession checks an opaque token online. Only the holder can inspect it.
 // This is not a CLI key endpoint and never accepts browser cookies.
 func (a *App) oauthSession(w http.ResponseWriter, r *http.Request) {
-	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || !uniqueValues(q) || len(q) != 1 || q.Get("resource") != a.MCPResource {
-		oauthError(w, 400, "invalid_target")
-		return
-	}
-	header := r.Header.Get("Authorization")
-	scheme, token, ok := strings.Cut(header, " ")
-	if len(r.Header.Values("Authorization")) != 1 || !ok || !strings.EqualFold(scheme, "Bearer") || len(token) > 256 || token == "" {
-		oauthChallenge(w)
+	token, ok := a.sessionRequest(w, r)
+	if !ok {
 		return
 	}
 	session, err := a.OAuth.Check(r.Context(), token, a.MCPResource)
@@ -377,6 +370,52 @@ func (a *App) oauthSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oauthJSON(w, 200, map[string]any{"iss": a.AdminURL, "sub": strconv.FormatInt(a.OwnerGitHubID, 10), "aud": session.Resource, "scope": session.Scope, "expires_at": session.ExpiresAt})
+}
+
+// oauthExchange verifies the MCP's shared secret and the app's OAuth token,
+// then issues a short-lived API credential bound to the same OAuth grant.
+func (a *App) oauthExchange(w http.ResponseWriter, r *http.Request) {
+	secrets := r.Header.Values("X-Shelf-MCP-Secret")
+	if a.MCPSecret == "" || len(secrets) != 1 || !auth.Equal(secrets[0], a.MCPSecret) {
+		oauthError(w, 403, "invalid_client")
+		return
+	}
+	token, ok := a.sessionRequest(w, r)
+	if !ok {
+		return
+	}
+	session, apiToken, apiExpiresAt, err := a.OAuth.ExchangeForAPI(r.Context(), token, a.MCPResource)
+	if errors.Is(err, auth.ErrOAuthGrant) {
+		oauthChallenge(w)
+		return
+	}
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	oauthJSON(w, 200, map[string]any{
+		"iss":            a.AdminURL,
+		"sub":            strconv.FormatInt(a.OwnerGitHubID, 10),
+		"aud":            session.Resource,
+		"scope":          session.Scope,
+		"expires_at":     session.ExpiresAt,
+		"api_token":      apiToken,
+		"api_expires_at": apiExpiresAt,
+	})
+}
+
+func (a *App) sessionRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || !uniqueValues(q) || len(q) != 1 || q.Get("resource") != a.MCPResource {
+		oauthError(w, 400, "invalid_target")
+		return "", false
+	}
+	token, ok := auth.BearerToken(r.Header.Values("Authorization"))
+	if !ok {
+		oauthChallenge(w)
+		return "", false
+	}
+	return token, true
 }
 
 func oauthChallenge(w http.ResponseWriter) {

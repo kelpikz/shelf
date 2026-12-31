@@ -8,9 +8,6 @@ To host it, see [deploy/README.md](../deploy/README.md#the-mcp-for-ai-apps).
 | CLI command | MCP tool | Access |
 |---|---|---|
 | `shelf status`, `shelf config get` | `shelf_status` | Read |
-| `shelf login` | `shelf_login`, then `shelf_login_finish` | Write |
-| `shelf logout` | `shelf_logout` | Write |
-| `shelf set --name` | `shelf_set_device_name` | Write |
 | `shelf list` | `shelf_list` | Read |
 | `shelf info` | `shelf_info` | Read |
 | `shelf files` | `shelf_list_files` | Read |
@@ -21,17 +18,16 @@ To host it, see [deploy/README.md](../deploy/README.md#the-mcp-for-ai-apps).
 | `shelf check` | `shelf_check` | Read |
 | `shelf upload` | `shelf_upload` | Write |
 | `shelf delete` | `shelf_delete` | Write |
+| `shelf login`, `logout`, `set --name` | None. AI apps use OAuth login and need no CLI key. | |
 | `shelf config set`, `unset` | None. Set `SHELF_URL` on the MCP server. | |
 
 No tool can change the server address. A bad instruction in a web page or a file could then send your files to a different server.
 
-### Two permissions
+### One approval per app
 
-1. **The AI app to the MCP.** You approve the app on Shelf's approval page. It shows if the app can only read, or can also change Sites. Read access (`shelf:read`) includes the file contents of all Sites: Public, Unlisted, Private, and Archived.
-2. **The MCP to Shelf.** The MCP has its own CLI key. Ask the AI app to log in to Shelf. It calls `shelf_login` and shows you an address and a code. Approve the code. The key is on the Admin page as "Shelf MCP". It ends after 30 days, and then you log in again.
+You approve each AI app once on Shelf's approval page. It shows if the app can only read, or can also change Sites. Read access (`shelf:read`) includes the file contents of all Sites: Public, Unlisted, Private, and Archived.
 
-All the apps that you approve use the same key. If you cancel the key, no app can use the Site tools.
-No tool returns the key.
+Each app has its own OAuth connection, with no shared CLI key. If you cancel one app under **MCP connections** on the Admin page, only that app stops, immediately. No tool returns credentials.
 
 ### Uploads
 
@@ -78,10 +74,11 @@ This local backup does not replace an off-server backup.
 
 ## Start Shelf in terminal 1
 
-Add this line to `server/.env` one time:
+Add these two lines to `server/.env` one time (make a random secret with `openssl rand -hex 32`):
 
 ```bash
 MCP_RESOURCE_URL=http://localhost:8081/mcp
+MCP_EXCHANGE_SECRET=<your-random-secret>
 ```
 
 Then, from the repo root:
@@ -95,25 +92,29 @@ The OAuth routes stay disabled when `MCP_RESOURCE_URL` is unset.
 
 ## Start the MCP in terminal 2
 
-From the repo root:
+Put the same secret in `cli/.env` (git ignores this file):
+
+```bash
+SHELF_MCP_SECRET=<the-same-random-secret>
+```
+
+Then, from the repo root:
 
 ```bash
 cd cli
 cargo run -p shelf-mcp
 ```
 
-It needs no settings for this test. It does not read `server/.env` or need the GitHub client secret.
-It saves the key from `shelf_login` in `cli/.shelf-mcp-key.json`. Git ignores this file.
+It does not read `server/.env` or need the GitHub client secret, and it saves no key file on disk.
 
-To change a setting, put it in `cli/.env`. Git ignores this file too.
-`shelf-mcp` reads `.env` from the current folder. The `shelf` command does not. The defaults are:
+`shelf-mcp` reads `.env` from the current folder. The `shelf` command does not. The settings are:
 
 | Setting | Default | Purpose |
 |---|---|---|
+| `SHELF_MCP_SECRET` | Required | Shared secret for `POST /oauth/session`. Must match `MCP_EXCHANGE_SECRET` (32 to 256 printable ASCII characters, no spaces). |
 | `SHELF_MCP_URL` | `http://localhost:8081/mcp` | The resource URL in OAuth requests and tokens. Must match `MCP_RESOURCE_URL`. |
 | `SHELF_MCP_BIND` | `127.0.0.1:8081` | The local listener. |
 | `SHELF_URL` | `http://localhost:8080` | The trusted Shelf issuer. |
-| `SHELF_MCP_KEY_FILE` | `.shelf-mcp-key.json` | The file for the key from `shelf_login`. |
 
 Plain HTTP is allowed only on loopback hosts. Remote URLs require HTTPS.
 The MCP refuses requests for another host, and requests from a page of another website (the `Origin` header).
@@ -165,17 +166,19 @@ Reference: [Inspector CLI OAuth options](https://github.com/modelcontextprotocol
 4. The client sends an authorization request with its client ID, callback URL, MCP resource URL, and an S256 PKCE challenge.
 5. Shelf uses the existing GitHub login and Owner check, then shows an explicit approval page.
 6. The client exchanges a one-use code and its PKCE verifier for an access token and refresh token.
-7. The MCP checks the opaque access token with Shelf's `/oauth/session` endpoint on every protected request. Shelf accepts only the token of a connection that you approved. The MCP checks the issuer, audience, scope, and expiry of the result.
+7. On every protected request, the MCP sends the app's opaque access token and its own `SHELF_MCP_SECRET` to Shelf's `POST /oauth/session` endpoint. Shelf checks the app's OAuth grant and returns the identity plus a separate, short-lived API credential (`shelf_api_...`) kept only in Go memory.
+8. The MCP strips the incoming `Authorization` header before running tools, checks the issuer, audience, scope, and expiry, and sends only the exchanged API credential to Shelf's `/api/v1/` Sites API. Every API call checks both the exchanged credential and the live OAuth grant in SQLite, and enforces `shelf:read` / `shelf:write`.
 
 Codes last one minute. Pending login requests last ten minutes.
-Access tokens last up to 15 minutes. A grant lasts 30 days from the first exchange.
+Access tokens last up to 15 minutes. Exchanged API credentials last up to 5 minutes (capped at the access token expiry) and clear if the Go server restarts. A grant lasts 30 days from the first exchange.
 Refresh rotates the refresh token. It does not extend the grant's 30-day limit.
 Reuse of an old refresh token revokes the whole grant.
-Both tokens stop working when the grant is revoked.
-Only hashes of credentials are stored in SQLite.
+Access, refresh, and exchanged API credentials all stop working immediately when the grant is revoked.
+Only hashes of credentials are stored in SQLite or Go memory.
 
 The Rust process sends access tokens only to the configured Shelf issuer, over HTTPS or local loopback HTTP.
-It does not follow redirects or cache accepted tokens. If Shelf cannot check a token, the MCP refuses the request.
+It does not follow redirects or cache accepted tokens. If Shelf cannot check a token (or if the shared secret does not match), the MCP refuses the request with HTTP 503.
+Raw `shelf_mcp_...` tokens are rejected by `/api/v1/`, so an AI app cannot bypass the MCP and call the Sites API directly. Exchanged MCP credentials cannot access `/api/v1/cli/*` key routes.
 `/oauth/session` accepts only the token in the Authorization header. Browser cookies and CLI keys do not grant MCP access.
 
 ### App registration
