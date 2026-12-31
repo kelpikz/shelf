@@ -17,6 +17,7 @@ To host it, see [deploy/README.md](../deploy/README.md#the-mcp-for-ai-apps).
 | `shelf archive`, `unarchive` | `shelf_set_archived` | Write |
 | `shelf check` | `shelf_check` | Read |
 | `shelf upload` | `shelf_upload` | Write |
+| `shelf put` | `shelf_put_file` | Write |
 | `shelf delete` | `shelf_delete` | Write |
 | `shelf login`, `logout`, `set --name` | None. AI apps use OAuth login and need no CLI key. | |
 | `shelf config set`, `unset` | None. Set `SHELF_URL` on the MCP server. | |
@@ -38,6 +39,45 @@ Each app has its own OAuth connection, with no shared CLI key. If you cancel one
 
 These arguments stop mistakes. They do not prove that you said yes, because the app sets them itself.
 Keep the tool approvals of your AI app on for the write tools.
+
+### Add or replace one file
+
+`shelf_put_file` adds or replaces one file in an existing folder Site. It needs write access (`shelf:write`).
+
+| Argument | Default | Purpose |
+|---|---|---|
+| `path` | Required | The path of the Site, for example `news`. |
+| `file` | Required | The path of the file in the Site, for example `data/today.json`. |
+| `content` | Required | The contents of the file. |
+| `encoding` | `text` | `text`, or `base64` for binary files. |
+| `replace` | `false` | Set it to `true` to replace a file that exists. |
+| `allow_secrets` | `false` | Set it to `true` only if a found secret is not a real secret. |
+
+- `shelf_put_file` changes one file. All other files, the Visibility, the Archived state, the name, and the description stay the same.
+- `shelf_upload` replaces the whole Site. It deletes each file that is not in the request.
+- `shelf_put_file` checks the file name and looks for secrets. It does not check links or look for an `index.html`.
+
+### Daily routine recipe
+
+Use this when an AI app adds new data to a Site each day, for example to `news`:
+
+1. Upload the page one time with `shelf_upload`.
+2. Each day, send one dated file with `shelf_put_file`. Set `replace: true` from the first try. Then a retry is safe, because it writes the same file again.
+
+   ```json
+   {
+     "path": "news",
+     "file": "data/2026-12-31.json",
+     "content": "{\"items\": []}",
+     "replace": true
+   }
+   ```
+
+3. In the JavaScript of the page, try the file for today. If it does not exist, try earlier dates, up to a limit such as 7 days.
+
+Do not keep a list of the dates in a file such as `data/index.json`. The app must read that list and then write it, so two runs at the same time can lose a change.
+
+Do not use `shelf_upload` for the daily step. It replaces the whole Site, so the files of earlier days are deleted if they are not in the request.
 
 ### Read files
 
